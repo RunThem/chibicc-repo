@@ -115,6 +115,7 @@ struct libcp_token {
 - `str` 只在 `TK_STR` 上有意义, 是解码后的内容, 例如 `"a\n"` 的 `str` 是两个字节 `a` 和换行, 加结尾 NUL. 原始拼写仍在 `loc` 中.
 - `filename` 是显示名, `#line` 可以改它. `file->name` 是物理路径.
 - `line_no` 在原始 token 流里是物理行号; 在预处理后的流里叠了 `#line` 偏移.
+- `line_delta` 是 `#line` 偏移的快照, 折回时并入 `line_no` 后清零; 预处理后的流里恒为 0.
 - `at_bol` / `has_space` 是词法状态, 预处理用它们判断指令是否在行首.
 - `hideset` / `origin` / `prov` 在预处理时填写, 第 1 层消费者通常不读.
 

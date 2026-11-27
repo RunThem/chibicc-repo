@@ -139,7 +139,7 @@ dump 输出里显示为 `body` 或 `arg1`, `arg2`, 即索引加 1.
 5. 结束后检查有没有未闭合的条件指令.
 6. `libcp_convert_pp_tokens`: 把 `TK_IDENT` 中的关键字改成 `TK_KEYWORD`, 把 `TK_PP_NUM` 转成 `TK_NUM`.
 7. `join_adjacent_string_literals`: 拼接相邻字符串字面量, 保留第一个 token 的坐标与 provenance.
-8. 给每个 token 的 `line_no` 加上 `line_delta`, 让 `#line` 生效.
+8. 给每个 token 的 `line_no` 加上 `line_delta`, 让 `#line` 生效, 然后清零 `line_delta`; 折回后的流里该字段恒为 0, 取数没有第二条公式.
 
 ### 4.4.2 指令
 

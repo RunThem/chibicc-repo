@@ -79,7 +79,7 @@ struct libcp_token {
   LibcpFile* file;        // 源码位置
   char* filename;         // 文件名
   int line_no;            // 行号
-  int line_delta;         // 行号偏移 (由 #line 指令设定)
+  int line_delta;         // #line 行偏移快照; 折回并入 line_no 后清零
   bool at_bol;            // 若本 token 位于行首则为 true
   bool has_space;         // 若本 token 前有空格则为 true
   LibcpHideset* hideset;  // 用于宏展开

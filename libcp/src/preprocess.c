@@ -1477,7 +1477,8 @@ static void join_adjacent_string_literals(LibcpContext* ctx, LibcpToken* tok) {
 }
 
 // 预处理器的入口: 展开宏与指令, 检查条件编译是否闭合, 转换 pp-number,
-// 拼接相邻字符串字面量, 最后把 #line 的行号偏移并回每个 token.
+// 拼接相邻字符串字面量, 最后把 #line 的行号偏移并回每个 token 并清零
+// 偏移字段.
 LibcpToken* libcp_preprocess(LibcpContext* ctx, LibcpToken* tok) {
   ENTER_RET(ctx, NULL);
   tok = preprocess2(ctx, tok);
@@ -1486,8 +1487,13 @@ LibcpToken* libcp_preprocess(LibcpContext* ctx, LibcpToken* tok) {
   libcp_convert_pp_tokens(ctx, tok);
   join_adjacent_string_literals(ctx, tok);
 
-  for (LibcpToken* t = tok; t; t = t->next)
+  // 并回后清零 line_delta (issue #50): 审计确认折回后无人再读该字段 —
+  // 被回溯到的调用点 token 不在输出流, 不经过这里; 清零后输出流的
+  // line_no 自身即逻辑行.
+  for (LibcpToken* t = tok; t; t = t->next) {
     t->line_no += t->line_delta;
+    t->line_delta = 0;
+  }
   LEAVE(ctx);
   return tok;
 }
@@ -1499,8 +1505,8 @@ LibcpToken* libcp_preprocess(LibcpContext* ctx, LibcpToken* tok) {
 // 被宏展开消费的宏名 token 不在输出流, 从未被折回. 因此两条取数路径
 // 不得混用:
 // - 无归属链 (origin 与 provenance 均为空) 的输出流 token 读折回后的
-//   自身 `line_no` (折回已把 `line_delta` 并入, 字段本身保留不清零),
-//   不得再加一次 delta.
+//   自身 `line_no` (折回已把 `line_delta` 并入并清零), 不得再加一次
+//   delta.
 // - 其余 token 经 call_site_coord 回溯, 读物理 `line_no` 加展开瞬间
 //   快照的 `line_delta`, 不得再折一次.
 // 不知情的写法会对回溯 token 再折一次或对输出 token 再加 delta, 双计
