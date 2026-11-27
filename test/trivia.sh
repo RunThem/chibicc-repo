@@ -148,6 +148,57 @@ exp_lm macro_before_line '#define M 1\nM\n#line 100 "lm-gen.c"\n' \
 exp_lm file_before_line 'int a;\n\n__FILE__\n#line 100 "lm-logical.c"\n' \
 '# 1 "lm-file_before_line.c"\nint a;\n# 3 "lm-file_before_line.c"\n"lm-file_before_line.c"\n'
 
+# ---- 分支不变式边界样本 (issue #48) ----------------------------------------------
+# 坐标推导已归库 (libcp_token_logical_coord), 以下样本锁死两条取数路径的
+# 交界: 输出流 token 读尾声折回后的自身逻辑行, 回溯到的调用点 token 读物理
+# 行号加展开瞬间快照的偏移 (未折回). 双计或漏计都会打破 +1 节奏, 使标记
+# 多出, 缺失或错位. 期望值全部手工推导自输入文本.
+
+# 调用点快照与尾声折回交错: #line 后宏产物 (快照: 4+98) 与普通 token (折回:
+# 3+98, 5+98) 交替, 连续输出只允许开头一个重同步标记.
+exp_lm snapshot_vs_fold '#define M m\n#line 100 "lm-fold.c"\nint a;\nM\nint b;\n' \
+'# 1 "lm-snapshot_vs_fold.c"\n# 101 "lm-fold.c"\nint a;\nm\nint b;\n'
+
+# 宏调用后同文件 #line (无文件名形式): 产物停在调用点 (行 2), 其后 #line 只
+# 改行号; 后续 token 读折回值 (51), 表观文件名不变.
+exp_lm macro_then_bare_line '#define M m\nM\n#line 50\nint c;\n' \
+'# 1 "lm-macro_then_bare_line.c"\n# 2 "lm-macro_then_bare_line.c"\nm\n# 51 "lm-macro_then_bare_line.c"\nint c;\n'
+
+# 嵌套内建宏双重回溯: __LINE__ 产物无 origin, 先经 provenance 反查 L1 的
+# 宏名 token, 它自身还有 origin (来自 L2 的宏体), 再回溯到最外层调用点 (行 5).
+exp_lm builtin_double_nested '#define L1 __LINE__\n#define L2 L1\nint a;\n\nL2\n' \
+'# 1 "lm-builtin_double_nested.c"\n# 3 "lm-builtin_double_nested.c"\nint a;\n# 5 "lm-builtin_double_nested.c"\n5\n'
+
+# 嵌套内建宏调用后再 #line: 产物停在展开瞬间 (行 2, 原文件名), 打印时读文
+# 件级实时值会错报 lm-late.c; 其后 token 读折回值 (101).
+exp_lm builtin_nested_before_line '#define L __LINE__\nL\n#line 100 "lm-late.c"\nint z;\n' \
+'# 1 "lm-builtin_nested_before_line.c"\n# 2 "lm-builtin_nested_before_line.c"\n2\n# 101 "lm-late.c"\nint z;\n'
+
+# 头文件函数式宏, 调用点在头文件: 产物归属头文件内的调用点 (行 2), 标记切
+# 到头文件; 返回主文件后切回.
+printf '#define TWICE(x) x x\nTWICE(9)\n' > "$tmp/lm-fncall.h"
+exp_lm macro_fn_header '#include "lm-fncall.h"\nint c;\n' \
+'# 1 "lm-macro_fn_header.c"\n# 2 "./lm-fncall.h"\n9 9\n# 2 "lm-macro_fn_header.c"\nint c;\n'
+
+# 头文件里的内建动态宏调用点: __LINE__ 经 provenance 反查到头文件行 2 的
+# 调用点, 不是合成缓冲, 也不是主文件.
+printf '#define AT __LINE__\nAT\n' > "$tmp/lm-atline.h"
+exp_lm macro_at_header '#include "lm-atline.h"\nint m;\n' \
+'# 1 "lm-macro_at_header.c"\n# 2 "./lm-atline.h"\n2\n# 2 "lm-macro_at_header.c"\nint m;\n'
+
+# GNU 形式带 flag (`# N "file" 1 3`): flag 被忽略, 行号与文件名照常重映射.
+exp_lm gnu_line_flags '# 200 "lm-gnuf.c" 1 3\nint b;\n' \
+'# 1 "lm-gnu_line_flags.c"\n# 201 "lm-gnuf.c"\nint b;\n'
+
+# GNU 形式无文件名 (`# N`): 只改行号, 表观文件名不变.
+exp_lm gnu_line_bare '# 60\nint b;\n' \
+'# 1 "lm-gnu_line_bare.c"\n# 61 "lm-gnu_line_bare.c"\nint b;\n'
+
+# GNU 形式与宏调用交错: 产物停在调用点 (行 2, 原文件名), 其后 GNU 形式只
+# 影响后续 token (折回 71).
+exp_lm gnu_line_after_macro '#define M m\nM\n# 70 "lm-gnumove.c"\nint t;\n' \
+'# 1 "lm-gnu_line_after_macro.c"\n# 2 "lm-gnu_line_after_macro.c"\nm\n# 71 "lm-gnumove.c"\nint t;\n'
+
 # -include: 主文件锚点, 被包含文件切换, 返回主文件.
 printf 'int pre;\n' > "$tmp/lm-pre.h"
 printf 'int m;\n' > "$tmp/lm-include_opt.c"

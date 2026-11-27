@@ -133,7 +133,7 @@ dump 输出里显示为 `body` 或 `arg1`, `arg2`, 即索引加 1.
 `libcp_preprocess(ctx, tok)` 的流程:
 
 1. `preprocess2` 逐 token 扫描.
-2. 如果 token 是宏名, `expand_macro` 展开, 插入产物; 展开前把调用点的 `filename` 与 `line_delta` 冻结在宏名 token 上, 供 `origin` 链回溯.
+2. 如果 token 是宏名, `expand_macro` 展开, 插入产物; 展开前把调用点的 `filename` 与 `line_delta` 冻结在宏名 token 上. 坐标推导已归库: 这份快照与 `origin` 回溯, provenance 反查, 尾声折回的取数由 `libcp_token_logical_coord` 单点完成 (`docs/09-api-reference.md` 的 9.4.7); 驱动器 `-E` 行标记的坐标只来自该函数, 行标记发射 (时机, 形式, `-P` 语义) 仍留驱动器.
 3. 如果不是行首的 `#`, 原样输出, 同时填写 `line_delta` 和 `filename`.
 4. 如果是 `#`, 按指令名分派.
 5. 结束后检查有没有未闭合的条件指令.

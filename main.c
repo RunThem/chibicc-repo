@@ -633,36 +633,11 @@ static void print_linemarker(FILE* out, int line, char* filename) {
   fprintf(out, "\"\n");
 }
 
-// 取输出行首 token 的坐标. 宏展开产物按最外层调用点归属: origin 链指向
-// 每层展开的宏名 token; 内建动态宏的展开结果没有 origin, 从 provenance
-// 链头取这次展开的宏名 token, 再沿 origin 回溯. 行号偏移与 __LINE__ 的
-// 算法一致.
-static void token_position(LibcpToken* tok, char** filename, int* line) {
-  if (!tok->origin && !libcp_token_provenance(tok)) {
-    *filename = tok->filename ? tok->filename : tok->file->display_name;
-    *line     = tok->line_no;
-    return;
-  }
-
-  LibcpToken* t = tok;
-  while (t->origin)
-    t = t->origin;
-
-  if (t == tok) {
-    LibcpMacroExpansion* e = libcp_macro_prov_expansion(libcp_token_provenance(tok));
-    LibcpToken* name       = libcp_macro_expansion_name(e);
-    if (name)
-      for (t = name; t->origin; t = t->origin)
-        ;
-  }
-
-  *filename = t->filename ? t->filename : t->file->display_name;
-  *line     = t->line_no + t->line_delta;
-}
-
 // 打印 token, 默认写到 stdout, 给出 -o 时写该文件. 供 -E 使用.
 // 默认在起始, 文件切换与行号跳变处输出行标记; -P 关闭标记, 输出保持
-// 加标记之前的逐字节形态.
+// 加标记之前的逐字节形态. 行标记的坐标全部来自库的
+// libcp_token_logical_coord (归属逻辑坐标的单点推导), 驱动器只决定发射
+// 时机与形式, 不做任何坐标拼装.
 static void print_tokens(LibcpToken* tok) {
   FILE* out  = open_file(opt_o ? opt_o : "-");
   char* base = base_file ? base_file : tok->file->display_name;
@@ -690,7 +665,7 @@ static void print_tokens(LibcpToken* tok) {
       if (!opt_P) {
         char* file;
         int line;
-        token_position(tok, &file, &line);
+        libcp_token_logical_coord(tok, &file, &line);
         int expected = have_output ? prev_line + 1 : prev_line;
         if (strcmp(file, prev_file) != 0 || line != expected)
           print_linemarker(out, line, file);
