@@ -763,7 +763,7 @@ static bool expand_macro(LibcpContext* ctx, LibcpToken** rest, LibcpToken* tok) 
   if (!m)
     return false;
 
-  // 记录调用点的显示坐标. 这个 token 会被展开消费, 之后只能通过 origin
+  // 冻结调用点的逻辑坐标. 这个 token 会被展开消费, 之后只能通过 origin
   // 找回; 若等到消费后读文件字段, 同一文件里更靠后的 #line 会改写它们.
   tok->filename   = tok->file->display_name;
   tok->line_delta = tok->file->line_delta;
