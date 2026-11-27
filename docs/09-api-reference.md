@@ -1,6 +1,6 @@
 # 09 API 参考与用法
 
-本章是公共 API 的逐项说明. 函数原型以 `libcp/include/libcp/` 下的头文件为准. 本章只列 67 个公共函数与公共宏, 不列内部函数.
+本章是公共 API 的逐项说明. 函数原型以 `libcp/include/libcp/` 下的头文件为准. 本章只列 68 个公共函数与公共宏, 不列内部函数.
 
 ## 9.1 头文件, 链接与命名
 
@@ -49,7 +49,7 @@ cc -std=c11 -Ilibcp/include app.c libcp.a
 
 `LIBCP_API` 在 GCC/Clang 下展开为 `__attribute__((visibility("default")))`, 用于共享库导出. 消费者不需要关心它.
 
-`.a` 里还有内部符号(未在任何公共头声明的 `libcp_` 前缀名字, 2026-10-25 起与公共 API 同族). 它们对该归档可见, 但不属于 API: 内部函数以 `LibcpContext *ctx` 为首参这一形态也不承诺源码兼容, 换版本时就地改变; 契约只有公共头与本章的 67 个函数.
+`.a` 里还有内部符号(未在任何公共头声明的 `libcp_` 前缀名字, 2026-10-25 起与公共 API 同族). 它们对该归档可见, 但不属于 API: 内部函数以 `LibcpContext *ctx` 为首参这一形态也不承诺源码兼容, 换版本时就地改变; 契约只有公共头与本章的 68 个函数.
 
 ## 9.2 函数总表
 
@@ -59,7 +59,7 @@ cc -std=c11 -Ilibcp/include app.c libcp.a
 | 配置 | `libcp_context_add_include_path`, `libcp_context_set_base_file`, `_define`, `_undef`, `_set_predefined_macros`, `_predefined_count`, `_predefined_at` |
 | include 搜索 | `libcp_context_add_include_path_with_origin`, `libcp_context_resolve_include`, `libcp_context_include_is_system` |
 | 第 1 层 | `libcp_tokenize_file`, `libcp_tokenize_buffer`, `libcp_tokenize_buffer_len`, `libcp_reconstruct`, `libcp_token_dump` |
-| 源坐标 | `libcp_context_input_file_count`, `libcp_context_input_file_at`, `libcp_token_is_synthetic` |
+| 源坐标 | `libcp_context_input_file_count`, `libcp_context_input_file_at`, `libcp_token_is_synthetic`, `libcp_token_logical_coord` |
 | 预处理 | `libcp_preprocess` |
 | 第 2 层 | `libcp_cst_parse`, `libcp_cst_seed_typedef`, `libcp_cst_reconstruct`, `libcp_cst_dump`, `libcp_cst_verify` |
 | 第 3 层 | `libcp_parse`, `libcp_ast_dump`, `libcp_node_family`, `libcp_node_child_count`, `libcp_node_child_at`, `libcp_node_source_range` |
@@ -404,7 +404,22 @@ bool libcp_token_is_synthetic(const LibcpToken *tok);
 - 宏展开产物的 `@synth` 标记是另一回事, 按 token 的 provenance 判断 (见 9.9).
 - `tok` 为 NULL 时返回 false.
 
-### 9.4.7 libcp_token_dump
+### 9.4.7 libcp_token_logical_coord
+
+```c
+void libcp_token_logical_coord(const LibcpToken *tok, char **filename, int *line);
+```
+
+查询 token 的归属逻辑坐标: 按调用点归属的表观文件名与行号.
+
+- 输入须来自 `libcp_preprocess` 的输出流: 其 `line_no` 已含尾声折回. 对未经预处理的 token 行为未定义.
+- 宏展开产物取最外层调用点的位置 (`origin` 回溯); 无 origin 的内建动态宏产物 (`__LINE__`, `__FILE__` 等) 经 provenance 反查本次展开的宏名 token 再回溯; 其余 token 读自身坐标.
+- 取数与 `__LINE__` 求值同源, 与驱动器 `-E` 行标记声明的坐标一致.
+- 返回的 `filename` 归库所有, 消费者只读.
+- `tok` 为 NULL 时写 `*filename = NULL`, `*line = 0`.
+- 分支不变式 (折回只覆盖输出流 token; 被回溯到的调用点 token 未折回, 读物理行号加展开瞬间快照的偏移) 在实现处文档化, 由 `test/coord.sh` 锁定.
+
+### 9.4.8 libcp_token_dump
 
 ```c
 void libcp_token_dump(LibcpContext *ctx, const LibcpToken *tok, FILE *out);

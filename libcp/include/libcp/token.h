@@ -79,7 +79,7 @@ struct libcp_token {
   LibcpFile* file;        // 源码位置
   char* filename;         // 文件名
   int line_no;            // 行号
-  int line_delta;         // 行号偏移 (由 #line 指令设定)
+  int line_delta;         // #line 行偏移快照; 折回并入 line_no 后清零
   bool at_bol;            // 若本 token 位于行首则为 true
   bool has_space;         // 若本 token 前有空格则为 true
   LibcpHideset* hideset;  // 用于宏展开
@@ -101,6 +101,15 @@ LIBCP_API LibcpFile* libcp_context_input_file_at(LibcpContext* ctx, int index);
 // @synth 标记按 token 的 provenance 判断, 是另一回事. tok 为 NULL 时
 // 返回 false.
 LIBCP_API bool libcp_token_is_synthetic(const LibcpToken* tok);
+
+// 查询 token 的归属逻辑坐标: 按调用点归属的表观文件名与行号 (经 #line
+// 重映射). 宏展开产物取最外层调用点的位置; 无 origin 的内建动态宏产物
+// (`__LINE__`, `__FILE__` 等) 经 provenance 反查本次展开的宏名 token 再
+// 回溯; 其余 token 读自身坐标. 取数与 `__LINE__` 求值同源. 输入须来自
+// libcp_preprocess 的输出流 (其行号已含尾声折回); 对未经预处理的 token
+// 行为未定义. 返回的 filename 归库所有, 消费者只读. tok 为 NULL 时写
+// *filename = NULL, *line = 0.
+LIBCP_API void libcp_token_logical_coord(const LibcpToken* tok, char** filename, int* line);
 
 LIBCP_API LibcpToken* libcp_tokenize_file(LibcpContext* ctx, char* path);
 LIBCP_API LibcpToken* libcp_tokenize_buffer(LibcpContext* ctx, char* name, char* contents);

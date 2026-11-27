@@ -157,8 +157,8 @@ pkg-config --modversion libcp   # 0.3.0
 
 ### 10.6.1 静态库
 
-- 归档内全部已定义全局符号统一 `libcp_` 前缀(2026-10-25 起; 当前 157 个, 其中 67 个是公共函数).
-- 公共头只声明 67 个 D7 函数.
+- 归档内全部已定义全局符号统一 `libcp_` 前缀(2026-10-25 起; 当前 158 个, 其中 68 个是公共函数).
+- 公共头只声明 68 个 D7 函数.
 - 消费者**不得调用**未声明的内部函数. 它们在 `.a` 里可见, 但不是 API.
 - 前缀统一后与宿主符号碰撞的风险基本消除; 内外的判据是"公共头是否声明".
 
@@ -223,6 +223,7 @@ make test-stage2
 | `test/cst-stats.sh` | CST `UNPARSED` 计数与 `test/cst-stats.golden` 逐行比对 |
 | `test/expand.sh` | 31 个 provenance dump 样本, 3 个链形状样本, 17 个 verify 样本, 全量语料 |
 | `test/library.sh` | 公共面消费者, 错误路径, 双 context, token / AST dump, ASan/UBSan |
+| `test/coord.sh` | 归属逻辑坐标查询的直接契约: 六类 token 逐类断言 (由 `make test`, `test-stage2` 与 `check-library` 调用) |
 | `test/allocator.sh` | 用替换分配器重编库, 活块归零 |
 | `test/self-test.sh` | 库内自测: hashmap / per-TU 分配 / sema 状态重置 |
 | `test/outside.sh` | 树外消费者: 只用临时公共头目录与归档, 完成一次降级与 x86-64 发射并走通诊断回调; 默认与 stage2 归档各跑一遍 |
@@ -250,7 +251,7 @@ make test-stage2
 
 这些通道不需要运行目标代码.
 
-`-E` 默认输出 GCC 形式的行标记 (`# <line> "<file>"`), 在起始, 文件切换与行号跳变处重同步; `-P` 关闭标记, 输出保持归一化文本. 标记逻辑在驱动器 `main.c`, 库不提供 `-E` 输出函数; 宏展开产物的调用点坐标由预处理在展开时冻结在宏名 token 上.
+`-E` 默认输出 GCC 形式的行标记 (`# <line> "<file>"`), 在起始, 文件切换与行号跳变处重同步; `-P` 关闭标记, 输出保持归一化文本. 坐标推导已归库 (`libcp_token_logical_coord`), 行标记发射仍留驱动器 `main.c`, 库不提供 `-E` 输出函数; 宏展开产物的调用点坐标由预处理在展开时冻结在宏名 token 上.
 
 ### 10.8.1 前端 benchmark
 

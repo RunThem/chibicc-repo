@@ -296,7 +296,7 @@ static LibcpToken* tokenize_file_nested(LibcpContext* ctx, char* path) {
 }
 
 // 把字符串内容做成一个字符串字面量 token, 位置信息取自模板 token.
-static LibcpToken* new_str_token(LibcpContext* ctx, char* str, LibcpToken* tmpl) {
+static LibcpToken* new_str_token(LibcpContext* ctx, char* str, const LibcpToken* tmpl) {
   char* buf = quote_string(ctx, str);
   return tokenize_nested(ctx, libcp_new_file(ctx, tmpl->file->name, tmpl->file->file_no, buf));
 }
@@ -316,7 +316,7 @@ static LibcpToken* copy_line(LibcpContext* ctx, LibcpToken** rest, LibcpToken* t
 }
 
 // 把整数格式化成文本再切词, 得到一个带位置信息的数值 token.
-static LibcpToken* new_num_token(LibcpContext* ctx, int val, LibcpToken* tmpl) {
+static LibcpToken* new_num_token(LibcpContext* ctx, int val, const LibcpToken* tmpl) {
   char* buf = libcp_format(ctx, "%d\n", val);
   return tokenize_nested(ctx, libcp_new_file(ctx, tmpl->file->name, tmpl->file->file_no, buf));
 }
@@ -763,7 +763,7 @@ static bool expand_macro(LibcpContext* ctx, LibcpToken** rest, LibcpToken* tok) 
   if (!m)
     return false;
 
-  // 记录调用点的显示坐标. 这个 token 会被展开消费, 之后只能通过 origin
+  // 冻结调用点的逻辑坐标. 这个 token 会被展开消费, 之后只能通过 origin
   // 找回; 若等到消费后读文件字段, 同一文件里更靠后的 #line 会改写它们.
   tok->filename   = tok->file->display_name;
   tok->line_delta = tok->file->line_delta;
@@ -1143,19 +1143,44 @@ static LibcpMacro* add_builtin(LibcpContext* ctx, char* name, LibcpMacroHandlerF
   return m;
 }
 
-// __FILE__: 沿 origin 找到最外层 token, 取其文件的显示名.
-static LibcpToken* file_macro(LibcpContext* ctx, LibcpToken* tmpl) {
-  while (tmpl->origin)
-    tmpl = tmpl->origin;
-  return new_str_token(ctx, tmpl->file->display_name, tmpl);
+// 调用点归属的推导核心: 沿 origin 回溯到最外层调用点, 写出快照坐标并
+// 返回终点 token. __LINE__ 与 __FILE__ 的处理器 (展开瞬间求值) 与
+// libcp_token_logical_coord (事后查询) 三路共用这一段, 展开值与查询结果
+// 由此同源 (issue #49); 处理器还把返回的终点作为产物的位置模板, 产物
+// 的 file 字段因此归属调用点文件, 与各自拼装时的行为一致.
+//
+// 两个入口的分支判定语义不同, 各自持有, 不在对方复刻:
+// - 处理器收到的宏名 token 已被展开消费, 不在输出流, 从未被折回,
+//   恒走本核心 (line_macro 与 file_macro 直接调用);
+// - 公共查询的对象可能是折回后的输出流 token (读自身 line_no, 见
+//   libcp_token_logical_coord 的分支不变式注释) 或内建动态宏产物
+//   (无 origin, 经 provenance 反查宏名后再进本核心).
+//
+// 终点公式读物理行号加快照偏移: 快照在 expand_macro 消费宏名前冻结,
+// 之后同文件的 #line 改写文件级字段, 不影响这里.
+static const LibcpToken* call_site_coord(const LibcpToken* tok, char** filename, int* line) {
+  const LibcpToken* t = tok;
+  while (t->origin)
+    t = t->origin;
+  *filename = t->filename ? t->filename : t->file->display_name;
+  *line     = t->line_no + t->line_delta;
+  return t;
 }
 
-// __LINE__: 当前行号加上 #line 带来的偏移.
+// __FILE__: 调用点归属逻辑坐标 (推导核心 call_site_coord).
+static LibcpToken* file_macro(LibcpContext* ctx, LibcpToken* tmpl) {
+  char* file;
+  int line;
+  const LibcpToken* anchor = call_site_coord(tmpl, &file, &line);
+  return new_str_token(ctx, file, anchor);
+}
+
+// __LINE__: 调用点归属逻辑坐标, 与 __FILE__ 及公共查询同一推导.
 static LibcpToken* line_macro(LibcpContext* ctx, LibcpToken* tmpl) {
-  while (tmpl->origin)
-    tmpl = tmpl->origin;
-  int i = tmpl->line_no + tmpl->file->line_delta;
-  return new_num_token(ctx, i, tmpl);
+  char* file;
+  int line;
+  const LibcpToken* anchor = call_site_coord(tmpl, &file, &line);
+  return new_num_token(ctx, line, anchor);
 }
 
 // __COUNTER__ 展开为从 0 开始的递增序号; 计数器保存在 context 里.
@@ -1452,7 +1477,8 @@ static void join_adjacent_string_literals(LibcpContext* ctx, LibcpToken* tok) {
 }
 
 // 预处理器的入口: 展开宏与指令, 检查条件编译是否闭合, 转换 pp-number,
-// 拼接相邻字符串字面量, 最后把 #line 的行号偏移并回每个 token.
+// 拼接相邻字符串字面量, 最后把 #line 的行号偏移并回每个 token 并清零
+// 偏移字段.
 LibcpToken* libcp_preprocess(LibcpContext* ctx, LibcpToken* tok) {
   ENTER_RET(ctx, NULL);
   tok = preprocess2(ctx, tok);
@@ -1461,10 +1487,54 @@ LibcpToken* libcp_preprocess(LibcpContext* ctx, LibcpToken* tok) {
   libcp_convert_pp_tokens(ctx, tok);
   join_adjacent_string_literals(ctx, tok);
 
-  for (LibcpToken* t = tok; t; t = t->next)
+  // 并回后清零 line_delta (issue #50): 审计确认折回后无人再读该字段 —
+  // 被回溯到的调用点 token 不在输出流, 不经过这里; 清零后输出流的
+  // line_no 自身即逻辑行.
+  for (LibcpToken* t = tok; t; t = t->next) {
     t->line_no += t->line_delta;
+    t->line_delta = 0;
+  }
   LEAVE(ctx);
   return tok;
+}
+
+// token 的归属逻辑坐标: 三机制的单点推导 (issue #47), 回溯与终点公式
+// 由 call_site_coord 持有, 与 __LINE__ / __FILE__ 处理器同源 (issue #49).
+//
+// 分支不变式 (折回与快照的交界, 见上方尾声折回): 折回只遍历输出流,
+// 被宏展开消费的宏名 token 不在输出流, 从未被折回. 因此两条取数路径
+// 不得混用:
+// - 无归属链 (origin 与 provenance 均为空) 的输出流 token 读折回后的
+//   自身 `line_no` (折回已把 `line_delta` 并入并清零), 不得再加一次
+//   delta.
+// - 其余 token 经 call_site_coord 回溯, 读物理 `line_no` 加展开瞬间
+//   快照的 `line_delta`, 不得再折一次.
+// 不知情的写法会对回溯 token 再折一次或对输出 token 再加 delta, 双计
+// 偏移. 分支判定在本入口单点持有, 任何取数改动都应发生在这里或核心.
+void libcp_token_logical_coord(const LibcpToken* tok, char** filename, int* line) {
+  if (!tok) {
+    *filename = NULL;
+    *line     = 0;
+    return;
+  }
+
+  if (!tok->origin && !tok->prov) {
+    *filename = tok->filename ? tok->filename : tok->file->display_name;
+    *line     = tok->line_no;
+    return;
+  }
+
+  // 内建动态宏产物 (无 origin): 经 provenance 反查本次展开的宏名
+  // token, 归属改从宏名起算.
+  if (!tok->origin && tok->prov) {
+    LibcpToken* name = tok->prov->exp ? tok->prov->exp->name : NULL;
+    if (name) {
+      call_site_coord(name, filename, line);
+      return;
+    }
+  }
+
+  call_site_coord(tok, filename, line);
 }
 
 // provenance 访问器. 函数体刻意保持简单: 链的布局是 preprocess.c 的内部

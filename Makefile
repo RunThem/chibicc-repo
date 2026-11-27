@@ -176,6 +176,7 @@ test: $(TESTS)
 	test/cst-stats.sh ./chibicc
 	test/expand.sh ./chibicc
 	test/library.sh
+	test/coord.sh
 	test/allocator.sh
 	test/self-test.sh
 	test/outside.sh
@@ -192,6 +193,7 @@ test-all: test test-stage2
 # install / pkg-config layout (L3.3c).
 check-library: $(CHECK_LIBS) libcp.pc
 	test/library.sh
+	test/coord.sh
 	test/allocator.sh
 	test/public-api.sh
 	test/install.sh
@@ -254,6 +256,7 @@ test-stage2: libcp.a stage2/libcp.a $(TESTS:test/%=stage2/test/%)
 	test/cst-stats.sh ./stage2/chibicc
 	test/expand.sh ./stage2/chibicc
 	LIBCP_LIB="$(CURDIR)/stage2/libcp.a" test/library.sh
+	LIBCP_LIB="$(CURDIR)/stage2/libcp.a" test/coord.sh
 	LIBCP_LIB="$(CURDIR)/stage2/libcp.a" test/self-test.sh
 	LIBCP_LIB="$(CURDIR)/stage2/libcp.a" test/public-api.sh
 	LIBCP_LIB="$(CURDIR)/stage2/libcp.a" test/outside.sh

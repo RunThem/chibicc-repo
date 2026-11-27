@@ -133,13 +133,13 @@ dump 输出里显示为 `body` 或 `arg1`, `arg2`, 即索引加 1.
 `libcp_preprocess(ctx, tok)` 的流程:
 
 1. `preprocess2` 逐 token 扫描.
-2. 如果 token 是宏名, `expand_macro` 展开, 插入产物; 展开前把调用点的 `filename` 与 `line_delta` 冻结在宏名 token 上, 供 `origin` 链回溯.
+2. 如果 token 是宏名, `expand_macro` 展开, 插入产物; 展开前把调用点的 `filename` 与 `line_delta` 冻结在宏名 token 上. 坐标推导已归库: 这份快照与 `origin` 回溯, provenance 反查, 尾声折回的取数由 `libcp_token_logical_coord` 单点完成 (`docs/09-api-reference.md` 的 9.4.7); 驱动器 `-E` 行标记的坐标只来自该函数, 行标记发射 (时机, 形式, `-P` 语义) 仍留驱动器.
 3. 如果不是行首的 `#`, 原样输出, 同时填写 `line_delta` 和 `filename`.
 4. 如果是 `#`, 按指令名分派.
 5. 结束后检查有没有未闭合的条件指令.
 6. `libcp_convert_pp_tokens`: 把 `TK_IDENT` 中的关键字改成 `TK_KEYWORD`, 把 `TK_PP_NUM` 转成 `TK_NUM`.
 7. `join_adjacent_string_literals`: 拼接相邻字符串字面量, 保留第一个 token 的坐标与 provenance.
-8. 给每个 token 的 `line_no` 加上 `line_delta`, 让 `#line` 生效.
+8. 给每个 token 的 `line_no` 加上 `line_delta`, 让 `#line` 生效, 然后清零 `line_delta`; 折回后的流里该字段恒为 0, 取数没有第二条公式.
 
 ### 4.4.2 指令
 

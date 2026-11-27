@@ -210,6 +210,7 @@ libcp_token_dump
 libcp_context_input_file_count
 libcp_context_input_file_at
 libcp_token_is_synthetic
+libcp_token_logical_coord
 libcp_preprocess
 libcp_cst_parse
 libcp_cst_seed_typedef
