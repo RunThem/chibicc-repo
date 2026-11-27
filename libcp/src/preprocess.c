@@ -1467,6 +1467,49 @@ LibcpToken* libcp_preprocess(LibcpContext* ctx, LibcpToken* tok) {
   return tok;
 }
 
+// token 的归属逻辑坐标: 三机制的单点推导 (issue #47).
+//
+// 分支不变式 (折回与快照的交界, 见上方尾声折回): 折回只遍历输出流,
+// 被宏展开消费的宏名 token 不在输出流, 从未被折回. 因此两条取数路径
+// 不得混用:
+// - 无归属链 (origin 与 provenance 均为空) 的输出流 token 读折回后的
+//   自身 `line_no` (折回已把 `line_delta` 并入, 字段本身保留不清零),
+//   不得再加一次 delta.
+// - 回溯到的调用点 token 读物理 `line_no` 加展开瞬间快照的 `line_delta`,
+//   不得再折一次; 快照在 expand_macro 消费宏名前冻结, 之后同文件的
+//   #line 改写文件级字段, 不影响这里.
+// 不知情的写法会对回溯 token 再折一次或对输出 token 再加 delta, 双计
+// 偏移. 本函数是这条不变式的唯一持有者, 任何取数改动都应发生在这里.
+void libcp_token_logical_coord(const LibcpToken* tok, char** filename, int* line) {
+  if (!tok) {
+    *filename = NULL;
+    *line     = 0;
+    return;
+  }
+
+  if (!tok->origin && !tok->prov) {
+    *filename = tok->filename ? tok->filename : tok->file->display_name;
+    *line     = tok->line_no;
+    return;
+  }
+
+  const LibcpToken* t = tok;
+  while (t->origin)
+    t = t->origin;
+
+  // 内建动态宏产物 (无 origin): 经 provenance 反查本次展开的宏名
+  // token, 再沿其 origin 回溯到最外层调用点.
+  if (t == tok && tok->prov) {
+    LibcpToken* name = tok->prov->exp ? tok->prov->exp->name : NULL;
+    if (name)
+      for (t = name; t->origin; t = t->origin)
+        ;
+  }
+
+  *filename = t->filename ? t->filename : t->file->display_name;
+  *line     = t->line_no + t->line_delta;
+}
+
 // provenance 访问器. 函数体刻意保持简单: 链的布局是 preprocess.c 的内部
 // 事务, 消费者 (今天的 provenance.c, 以后的库 API) 只看到这些函数.
 

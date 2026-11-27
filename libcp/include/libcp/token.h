@@ -102,6 +102,15 @@ LIBCP_API LibcpFile* libcp_context_input_file_at(LibcpContext* ctx, int index);
 // 返回 false.
 LIBCP_API bool libcp_token_is_synthetic(const LibcpToken* tok);
 
+// 查询 token 的归属逻辑坐标: 按调用点归属的表观文件名与行号 (经 #line
+// 重映射). 宏展开产物取最外层调用点的位置; 无 origin 的内建动态宏产物
+// (`__LINE__`, `__FILE__` 等) 经 provenance 反查本次展开的宏名 token 再
+// 回溯; 其余 token 读自身坐标. 取数与 `__LINE__` 求值同源. 输入须来自
+// libcp_preprocess 的输出流 (其行号已含尾声折回); 对未经预处理的 token
+// 行为未定义. 返回的 filename 归库所有, 消费者只读. tok 为 NULL 时写
+// *filename = NULL, *line = 0.
+LIBCP_API void libcp_token_logical_coord(const LibcpToken* tok, char** filename, int* line);
+
 LIBCP_API LibcpToken* libcp_tokenize_file(LibcpContext* ctx, char* path);
 LIBCP_API LibcpToken* libcp_tokenize_buffer(LibcpContext* ctx, char* name, char* contents);
 
