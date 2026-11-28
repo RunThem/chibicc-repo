@@ -79,6 +79,13 @@ check_fact "diagnostic case count" "$diagnostic_count" first_number \
   '逐字节锁定,? [0-9]+ 例' \
   '诊断 [0-9]+ 例'
 
+# diagnostic.sh 头注释的 "合计 N 例" 以 expect 行数为准 (check_fact 只扫 docs).
+hdr_diag_count=$({ grep -oE '合计 [0-9]+ 例' test/diagnostic.sh || true; } |
+  head -1 | first_number)
+if [ "$hdr_diag_count" != "$diagnostic_count" ]; then
+  report "test/diagnostic.sh header count is ${hdr_diag_count:-<none>}, expect lines say $diagnostic_count"
+fi
+
 check_fact "AST case count" "$ast_count" first_number \
   'AST [0-9]+ 例' \
   'test/ast\.sh.*[0-9]+ 例'
