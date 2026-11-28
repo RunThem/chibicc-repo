@@ -948,10 +948,10 @@ LibcpNode* libcp_node_alloca(LibcpContext* ctx, LibcpNode* sz) {
 
 // 用已定型的操作数构建二元算术节点: 施加常规算术转换后节点返回时已
 // 完全定型, libcp_node_annotate_type 对它无事可做. 操作数已过接受性
-// 检查 - 裸 `+`/`-` 与复合赋值在 sema 期经 canonical 谓词判定, 消费者
-// 的缩放 helpers 只把已接受的操作数送进来 - 本函数因此不做检查. 忠实
-// 树里的 `+`/`-` 与消费者重建的节点靠 is_lowered 标记区分: 后者带着应有
-// 的字节偏移, 发射时按普通机器算术处理, 不会被缩放第二次.
+// 检查 - 裸 `+`/`-`, 复合赋值与自增自减在 sema 期经 canonical 谓词判定,
+// 消费者的缩放 helpers 只把已接受的操作数送进来 - 本函数因此不做检查.
+// 忠实树里的 `+`/`-` 与消费者重建的节点靠 is_lowered 标记区分: 后者带着
+// 应有的字节偏移, 发射时按普通机器算术处理, 不会被缩放第二次.
 //
 // 已导出: 消费者由此获得已定型的二元节点, 以及 sema 的转换决策,
 // 无需重新实现其中任何一项.
@@ -1966,22 +1966,34 @@ static void
     libcp_error_tok(ctx, lhs->tok, "not an lvalue");
 }
 
+// 与指针配对的算术操作数必须是整数, 且指针必须指向对象类型 (C11 6.5.6):
+// 函数指针不得参与算术, 函数指示符 (TY_FUNC, 无 base) 落在两侧皆非数值的
+// 组合里一并被拒. void* 与数组按 GNU 习惯照旧接受 (缩放大小 1 / 元素大小).
+static bool ptr_arith_accepted(LibcpType* pt, LibcpType* ot) {
+  return pt->base && pt->base->kind != TY_FUNC && libcp_is_integer(ot);
+}
+
 // 指针加减的操作数可接受性 (GLOSSARY: 接受性检查): 判定一对已定型操作数在
-// 给定加减运算下能否接受. 加减形态的判定汇到这里, 三处消费 - 裸 `+`/`-`
-// 的标注, 复合赋值 `+=`/`-=` 的 sema 期检查, 常量求值器的镜像 (下标与
-// 自增自减的归位属 #54/#53). 条件与既有裸 `+`/`-` 标注的条件一字不差
-// (#52 只归位, 不收紧也不放松); 它只回答"能不能算", 结果类型, 缩放与
-// 读改写整形都留在各自的家.
+// 给定加减运算下能否接受. 加减形态的判定汇到这里, 四处消费 - 裸 `+`/`-`
+// 的标注, 复合赋值 `+=`/`-=` 与自增自减的 sema 期检查, 常量求值器的镜像
+// (下标的归位属 #54). 语义按 C11 6.5.6 收紧 (#53, ADR 0003): 数值对任意;
+// 一侧是指向对象类型的指针时, 另一侧必须是整数 (flonum 与 struct 拒绝,
+// void* 与整数的 GNU 扩展保持合法, VLA 指针同规); `ptr - ptr` 接受, 差值
+// 本身就是元素计数. 它只回答"能不能算", 结果类型, 缩放与读改写整形都
+// 留在各自的家.
 static bool
     arith_operands_accepted(LibcpContext* ctx, LibcpNodeKind kind, LibcpType* lt, LibcpType* rt) {
-  // 加法: 只拒绝两侧都带 base 的组合 (`ptr + ptr`).
-  if (kind == ND_ADD)
-    return !(lt->base && rt->base);
+  if (libcp_is_numeric(lt) && libcp_is_numeric(rt))
+    return true;
 
-  // 减法: 接受两侧数值, 两侧都带 base (`ptr - ptr`, 差值本身就是元素
-  // 计数), 或左侧带 base 且 (指向 VLA, 或右侧为整数).
-  return (libcp_is_numeric(lt) && libcp_is_numeric(rt)) || (lt->base && rt->base) ||
-         (lt->base && (lt->base->kind == TY_VLA || libcp_is_integer(rt)));
+  // `ptr + int` / `int + ptr` / `ptr - int`: 指针侧须指向对象类型. 减法
+  // 不接受镜像的 `int - ptr`, 因此交换形态只对加法开放.
+  if (ptr_arith_accepted(lt, rt) || (kind == ND_ADD && ptr_arith_accepted(rt, lt)))
+    return true;
+
+  // `ptr - ptr`: 接受 (函数指针在两侧皆被上一个分支拒绝).
+  return kind == ND_SUB && lt->base && rt->base && lt->base->kind != TY_FUNC &&
+         rt->base->kind != TY_FUNC;
 }
 
 // 标注 pass: 为节点及其拥有的每棵子树定型, 插入标准要求的隐式转换,
@@ -2101,10 +2113,17 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       node->ty = node->lhs->ty;
       return;
     case ND_INCDEC:
-      // 保持解析器记录的样子; 复合赋值重写属于消费者的 shaping pass
-      // (PLAN A5.1). 左值性由上面的通用检查锁定. 前置与后置形态都携带
-      // 操作数的类型 - 后置形态转回该类型的 cast 在那里构建.
+      // 保持解析器记录的样子; 复合赋值重写属于消费者的整形 pass (PLAN A5.1).
+      // 左值性由上面的通用检查锁定. 前置与后置形态都携带操作数的类型 - 后置
+      // 形态转回该类型的 cast 在那里构建. ++/-- 的读改写等价于与整数 1 的
+      // 加减, 操作数可接受性在这里与裸 `+`/`-` 同判 (canonical 谓词): struct
+      // 与函数指针一类在 sema 期报出, 锚点即 ++/-- 运算符 token.
       check_lvalue(ctx, node->lhs, node->tok, LV_COMPOUND);
+      if (!arith_operands_accepted(ctx,
+                                   node->incdec.addend > 0 ? ND_ADD : ND_SUB,
+                                   node->lhs->ty,
+                                   libcp_ty_int))
+        libcp_error_tok(ctx, node->tok, "invalid operands");
       node->ty = node->lhs->ty;
       return;
     case ND_GT:
