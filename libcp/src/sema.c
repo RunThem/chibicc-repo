@@ -946,11 +946,12 @@ LibcpNode* libcp_node_alloca(LibcpContext* ctx, LibcpNode* sz) {
   return node;
 }
 
-// 用降级已经定好的操作数构建二元算术节点: 施加常规算术转换后节点
-// 返回时已完全定型, libcp_node_annotate_type 对它无事可做. 正是这一点让
-// new_add/new_sub 完备 - 树中的每个 `+`/`-`, 无论来自解析器还是 sema
-// 从复合赋值或下标重建, 都恰好被缩放和转换一次, 节点也不需要标志
-// 说明自己属于哪一种.
+// 用已定型的操作数构建二元算术节点: 施加常规算术转换后节点返回时已
+// 完全定型, libcp_node_annotate_type 对它无事可做. 操作数已过接受性
+// 检查 - 裸 `+`/`-` 与复合赋值在 sema 期经 canonical 谓词判定, 消费者
+// 的缩放 helpers 只把已接受的操作数送进来 - 本函数因此不做检查. 忠实
+// 树里的 `+`/`-` 与消费者重建的节点靠 is_lowered 标记区分: 后者带着应有
+// 的字节偏移, 发射时按普通机器算术处理, 不会被缩放第二次.
 //
 // 已导出: 消费者由此获得已定型的二元节点, 以及 sema 的转换决策,
 // 无需重新实现其中任何一项.
@@ -1965,6 +1966,24 @@ static void
     libcp_error_tok(ctx, lhs->tok, "not an lvalue");
 }
 
+// 指针加减的操作数可接受性 (GLOSSARY: 接受性检查): 判定一对已定型操作数在
+// 给定加减运算下能否接受. 加减形态的判定汇到这里, 三处消费 - 裸 `+`/`-`
+// 的标注, 复合赋值 `+=`/`-=` 的 sema 期检查, 常量求值器的镜像 (下标与
+// 自增自减的归位属 #54/#53). 条件与既有裸 `+`/`-` 标注的条件一字不差
+// (#52 只归位, 不收紧也不放松); 它只回答"能不能算", 结果类型, 缩放与
+// 读改写整形都留在各自的家.
+static bool
+    arith_operands_accepted(LibcpContext* ctx, LibcpNodeKind kind, LibcpType* lt, LibcpType* rt) {
+  // 加法: 只拒绝两侧都带 base 的组合 (`ptr + ptr`).
+  if (kind == ND_ADD)
+    return !(lt->base && rt->base);
+
+  // 减法: 接受两侧数值, 两侧都带 base (`ptr - ptr`, 差值本身就是元素
+  // 计数), 或左侧带 base 且 (指向 VLA, 或右侧为整数).
+  return (libcp_is_numeric(lt) && libcp_is_numeric(rt)) || (lt->base && rt->base) ||
+         (lt->base && (lt->base->kind == TY_VLA || libcp_is_integer(rt)));
+}
+
 // 标注 pass: 为节点及其拥有的每棵子树定型, 插入标准要求的隐式转换,
 // 运行需要已定型树的检查, 物化语言规定存在的对象, 并把编译期结论
 // 记录到节点上.
@@ -2019,8 +2038,9 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_SUB: {
       // 解析器给出的原始 `+`/`-`: 各项降级 (指针缩放, `num + ptr` 的
       // 规范化, ptr-ptr 的元素计数) 现在属于消费者 (PLAN A4.1). 留在这里
-      // 的是操作数可接受性 - new_add/new_sub 重建时检查的分支 - 与结果
-      // 类型. 不插入转换 cast: 重建的 libcp_node_arith 会执行它一贯执行的
+      // 的是操作数可接受性 - canonical 谓词 arith_operands_accepted, 裸
+      // `+`/`-`, 复合赋值与常量求值器共用同一判定 - 与结果类型. 不插入
+      // 转换 cast: 重建的 libcp_node_arith 会执行它一贯执行的
       // usual_arith_conv, 重复执行会堆叠 cast 节点.
       LibcpType* lt = node->lhs->ty;
       LibcpType* rt = node->rhs->ty;
@@ -2034,19 +2054,13 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       if (rt->base)
         resolve_type(ctx, rt->base);
 
-      if (node->kind == ND_ADD) {
-        if (lt->base && rt->base)
-          libcp_error_tok(ctx, node->tok, "invalid operands");
-      } else {
-        if (lt->base && rt->base) {
-          // 差值本身就是元素计数, 因此类型为 long; 把它缩小的除法
-          // 构建在其上.
-          node->ty = libcp_ty_long;
-          return;
-        }
-        if (!((libcp_is_numeric(lt) && libcp_is_numeric(rt)) ||
-              (lt->base && (lt->base->kind == TY_VLA || libcp_is_integer(rt)))))
-          libcp_error_tok(ctx, node->tok, "invalid operands");
+      if (!arith_operands_accepted(ctx, node->kind, lt, rt))
+        libcp_error_tok(ctx, node->tok, "invalid operands");
+      if (node->kind == ND_SUB && lt->base && rt->base) {
+        // 差值本身就是元素计数, 因此类型为 long; 把它缩小的除法
+        // 构建在其上.
+        node->ty = libcp_ty_long;
+        return;
       }
       node->ty = libcp_get_common_type(ctx, lt, rt);
       return;
@@ -2069,10 +2083,16 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_ASSIGN:
       check_lvalue(ctx, node->lhs, node->tok, node->assign.op ? LV_COMPOUND : LV_PLAIN);
       if (node->assign.op) {
-        // 复合赋值保持解析器记录的样子: 读改写重写属于消费者的 shaping
+        // 复合赋值保持解析器记录的样子: 读改写重写属于消费者的整形
         // pass (PLAN A5.1). 左值性由上面的通用检查锁定; 该重写产生的
-        // 每种形态都取左操作数的类型, 因此标注在这里记录它, 操作数检查
-        // 随重写后的树一起留在那里.
+        // 每种形态都取左操作数的类型, 因此标注在这里记录它. `+=`/`-=` 的
+        // 操作数可接受性在这里与裸 `+`/`-` 同判 (canonical 谓词): 非法
+        // 组合在 sema 期报出, 锚点是复合赋值运算符 token, 文案与锚点与
+        // 旧后端分支一字不差; 消费者由此可假定重写后的操作数已过接受性
+        // 检查 (docs/02-architecture.md 2.4.5).
+        if ((node->assign.op == ND_ADD || node->assign.op == ND_SUB) &&
+            !arith_operands_accepted(ctx, node->assign.op, node->lhs->ty, node->rhs->ty))
+          libcp_error_tok(ctx, node->tok, "invalid operands");
         node->ty = node->lhs->ty;
         return;
       }
@@ -2393,10 +2413,11 @@ static int64_t eval2(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* label) {
       // 携带语义类型 - 没有转换 cast 需要穿透, 显式 cast 必须保持目标
       // 类型), 数值侧按元素大小缩放, `num + ptr` 按其书写的源码顺序
       // 接受. VLA 元素大小是运行时值, 不是常量. `ptr + ptr` 会在求值器
-      // 运行前被标注 pass 拒绝; 这里的镜像检查保证同一结论.
+      // 运行前被标注 pass 拒绝; 这里的镜像检查与标注走同一 canonical
+      // 谓词, 保证同一结论.
       LibcpType* lt = node->lhs->ty;
       LibcpType* rt = node->rhs->ty;
-      if (lt->base && rt->base)
+      if (!arith_operands_accepted(ctx, ND_ADD, lt, rt))
         libcp_error_tok(ctx, node->tok, "invalid operands");
       if (lt->base && !rt->base) {
         if (lt->base->kind == TY_VLA)
@@ -2413,11 +2434,12 @@ static int64_t eval2(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* label) {
       return eval2(ctx, node->lhs, label) + eval(ctx, node->rhs);
     }
     case ND_SUB: {
-      // `ptr - num` 同理: 缩放现在属于本分支. `num - ptr` 非法, 在上游
-      // 被拒绝. 对 `ptr - ptr`, 降级形态是 `DIV(SUB(...), size)` - 另一种
-      // kind - 因此本分支只处理忠实减法, 并且把两侧都当普通数字询问
-      // (label == NULL), 与降级 DIV 所问的完全一致: 两个地址之差不是
-      // 常量表达式.
+      // `ptr - num` 同理: 缩放现在属于本分支. 操作数可接受性走与标注
+      // pass 同一 canonical 谓词 (`num - ptr` 一类在上游就被拒绝, 镜像
+      // 保证同一结论). 对 `ptr - ptr`, 降级形态是 `DIV(SUB(...), size)` -
+      // 另一种 kind - 因此本分支只处理忠实减法, 并且把两侧都当普通数字
+      // 询问 (label == NULL), 与降级 DIV 所问的完全一致: 两个地址之差
+      // 不是常量表达式.
       LibcpType* lt = node->lhs->ty;
       LibcpType* rt = node->rhs->ty;
       if (lt->base && rt->base) {
@@ -2425,7 +2447,7 @@ static int64_t eval2(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* label) {
         int64_t rhs = eval2(ctx, node->rhs, NULL);
         return (lhs - rhs) / lt->base->size;
       }
-      if (rt->base && !lt->base)
+      if (!arith_operands_accepted(ctx, ND_SUB, lt, rt))
         libcp_error_tok(ctx, node->tok, "invalid operands");
       if (lt->base) {
         if (lt->base->kind == TY_VLA)
