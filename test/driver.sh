@@ -176,6 +176,32 @@ $chibicc -dump-expansions -verify-expansions $tmp/same.c > $tmp/same-exp.out 2> 
 [ $? -eq 0 ] && grep -q 'ident same_layer' $tmp/same-exp.out && [ ! -s $tmp/same-exp.err ]
 check 'same-layer expansion channels share one run'
 
+# 停止层对 -E 与 -M/-MD 的优先级行为锁: 通道与它们同给时通道赢, 输出是
+# 该层产物, 不是 -E 的预处理结果, 也不是依赖表. -dump-ast 是回归重点: 它
+# 的分派曾排在依赖输出与 -E 之后, raw 与 provenance 两层则一直早退在前,
+# 这里把三个停止层各锁一组, 断言正面命中该层产物标记, 反证 -E 行标记与
+# 依赖表形都不在.
+$chibicc -dump-ast -E $tmp/route.c > $tmp/ast-e.out 2> $tmp/ast-e.err
+[ $? -eq 0 ] && [ ! -s $tmp/ast-e.err ] &&
+    grep -q 'ND_FUNCDEF .*name="main"' $tmp/ast-e.out &&
+    ! grep -q '^# 1 ' $tmp/ast-e.out && ! grep -q '\.o: ' $tmp/ast-e.out
+check 'read-only channel beats -E at the ast layer'
+$chibicc -dump-ast -M $tmp/route.c > $tmp/ast-m.out 2> $tmp/ast-m.err
+[ $? -eq 0 ] && [ ! -s $tmp/ast-m.err ] &&
+    grep -q 'ND_FUNCDEF .*name="main"' $tmp/ast-m.out &&
+    ! grep -q '^# 1 ' $tmp/ast-m.out && ! grep -q '\.o: ' $tmp/ast-m.out
+check 'read-only channel beats -M at the ast layer'
+$chibicc -dump-tokens -E $tmp/route.c > $tmp/tok-e.out 2> $tmp/tok-e.err
+[ $? -eq 0 ] && [ ! -s $tmp/tok-e.err ] &&
+    grep -q '^T 1 4 ident main$' $tmp/tok-e.out &&
+    ! grep -q '^# 1 ' $tmp/tok-e.out && ! grep -q '^int main' $tmp/tok-e.out
+check 'read-only channel beats -E at the raw layer'
+$chibicc -dump-expansions -E $tmp/route.c > $tmp/exp-e.out 2> $tmp/exp-e.err
+[ $? -eq 0 ] && [ ! -s $tmp/exp-e.err ] &&
+    grep -q ' ident main -$' $tmp/exp-e.out &&
+    ! grep -q '^# 1 ' $tmp/exp-e.out && ! grep -q '^int main' $tmp/exp-e.out
+check 'read-only channel beats -E at the provenance layer'
+
 # -S
 echo 'int main() {}' | $chibicc -S -o- -xc - | grep -q 'main:'
 check -S

@@ -842,6 +842,17 @@ static int cc1(void) {
     return 0;
   }
 
+  // AST 层停在第 3 层与第 4 层之间, 与 provenance 层一样早退在依赖输出
+  // 与 -E 之前: 分派自带 parse, 不做 sema, 不生成目标文件, 不调用汇
+  // 编器.
+  if (opt_stop_layer == STOP_AST) {
+    LibcpNode* ast = libcp_parse(ctx, tok);
+    if (libcp_context_failed(ctx))
+      return 1;
+    libcp_ast_dump(ctx, ast, open_file(opt_o ? opt_o : "-"));
+    return 0;
+  }
+
   // 给出 -M 或 -MD 时, 打印文件依赖.
   if (opt_M || opt_MD) {
     print_dependencies();
@@ -858,13 +869,6 @@ static int cc1(void) {
   LibcpNode* ast = libcp_parse(ctx, tok);
   if (libcp_context_failed(ctx))
     return 1;
-
-  // AST 层停在第 3 层与第 4 层之间: 不做 sema, 不生成目标文件, 不调用
-  // 汇编器.
-  if (opt_stop_layer == STOP_AST) {
-    libcp_ast_dump(ctx, ast, open_file(opt_o ? opt_o : "-"));
-    return 0;
-  }
 
   LibcpObj* prog = libcp_sema(ctx, ast);
   if (libcp_context_failed(ctx))
