@@ -73,6 +73,8 @@ void codegen(LibcpContext *ctx, LibcpObj *prog, FILE *out) {
 
   shape(ctx, prog);
 
+  verify_shaping(ctx, prog);
+
   assign_lvar_offsets(prog);
   emit_data(prog);
   emit_text(ctx, prog);
@@ -80,7 +82,8 @@ void codegen(LibcpContext *ctx, LibcpObj *prog, FILE *out) {
 ```
 
 1. **整形遍**: `shape(prog)` 改写树, 分配标签, 建临时槽.
-2. **发射**: `assign_lvar_offsets`, `emit_data`, `emit_text`.
+2. **不变量检查**: `verify_shaping(prog)` 在整形出口扫描六条不变量的终态, 违反即以 internal compiler error 终止.
+3. **发射**: `assign_lvar_offsets`, `emit_data`, `emit_text`.
 
 顺序不能换: 发射器读的标签字段和槽必须已经就位.
 

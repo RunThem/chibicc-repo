@@ -17,6 +17,10 @@
 //  6. init-explicit: 已 resolve 的初始化器树由 shape_init_exprs 显式
 //     遍历, 绝不通过下降节点的字段抵达.
 //
+// 这六条由整形 pass 出口的 verify_shaping 常驻检查: 六条全部按终态
+// 可观察后果断言, 违反即以 internal compiler error: shaping
+// invariant N (短名) 终止, 编号与短名与上述条目共引.
+//
 // 加法运算符是发射器自己执行的唯一一处降级: 忠实的 `+`/`-` 到达时
 // 未做缩放, gen_expr 在发射它之前把节点替换为 new_add/new_sub 的产物
 // (PLAN B2). 这两个构造函数建出的节点带 `is_lowered` 标记, 发射器据此
@@ -1763,9 +1767,32 @@ static void shape_children(LibcpContext* ctx, LibcpNode* node) {
   }
 }
 
+// 六条不变量违反时的报告: 文案是注释, 断言, 文档与注入测试四处共引的
+// 契约 (ADR 0004). node 提供诊断锚点, 没有节点时锚点为空.
+static noreturn void
+    shaping_invariant_die(LibcpContext* ctx, LibcpNode* node, int n, const char* name) {
+  driver_error(ctx,
+               node ? node->tok : NULL,
+               "internal compiler error: shaping invariant %d (%s)",
+               n,
+               name);
+}
+
+// 局部变量是否落在该函数的局部链上. 参数是这条链的头部, 所以一并覆盖.
+static bool fn_owns_local(LibcpObj* fn, LibcpObj* var) {
+  for (LibcpObj* v = fn->locals; v; v = v->next)
+    if (v == var)
+      return true;
+  return false;
+}
+
 // 复合赋值改写引入的临时变量是消费者的槽位: 在这里创建, 以便在
 // assign_lvar_offsets 运行前进入栈帧布局 (不变量 3 per-fn-slots).
-static LibcpObj* new_lvar(char* name, LibcpType* ty) {
+// 零成本点检: 槽必须落在某个当前函数的局部链上 - 整形循环忘记设置
+// current_fn 时在这里以不变量编号终止, 而不是解引用空指针.
+static LibcpObj* new_lvar(LibcpContext* ctx, char* name, LibcpType* ty) {
+  if (!current_fn)
+    shaping_invariant_die(ctx, NULL, 3, "per-fn-slots");
   LibcpObj* var      = calloc(1, sizeof(LibcpObj));
   var->name          = name;
   var->ty            = ty;
@@ -1792,7 +1819,12 @@ static LibcpNode* scale_rhs(LibcpContext* ctx, LibcpType* ptr_ty, LibcpNode* rhs
 // 将要相加的字节偏移 (或 `ptr - ptr` 的除法要缩小成元素个数的字节差),
 // 所以发射器必须把它当作普通机器算术发射 - gen_expr 会自行降级忠实的
 // `+`/`-`, 若不标记就会再缩放一次 (PLAN B2).
-static LibcpNode* mark_lowered(LibcpNode* node) {
+// 零成本点检 (不变量 4 no-reentry): gen_expr 只读加法与减法上的标记,
+// 别的 kind 被标记即是构建纪律破裂; 若被静默容忍, 标记就失去"已缩放"
+// 的唯一含义.
+static LibcpNode* mark_lowered(LibcpContext* ctx, LibcpNode* node) {
+  if (node->kind != ND_ADD && node->kind != ND_SUB)
+    shaping_invariant_die(ctx, node, 4, "no-reentry");
   cg(node)->is_lowered = true;
   return node;
 }
@@ -1812,7 +1844,7 @@ static LibcpNode* new_add(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, Lib
 
   // num + num
   if (is_numeric(lhs->ty) && is_numeric(rhs->ty))
-    return mark_lowered(libcp_node_arith(ctx, ND_ADD, lhs, rhs, tok));
+    return mark_lowered(ctx, libcp_node_arith(ctx, ND_ADD, lhs, rhs, tok));
 
   // 把 `num + ptr` 规范化为 `ptr + num`.
   if (!lhs->ty->base && rhs->ty->base) {
@@ -1822,7 +1854,8 @@ static LibcpNode* new_add(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, Lib
   }
 
   // ptr + num; 指向 VLA 的指针按其运行时大小缩放
-  return mark_lowered(libcp_node_arith(ctx, ND_ADD, lhs, scale_rhs(ctx, lhs->ty, rhs, tok), tok));
+  return mark_lowered(ctx,
+                      libcp_node_arith(ctx, ND_ADD, lhs, scale_rhs(ctx, lhs->ty, rhs, tok), tok));
 }
 
 // 与 `+` 一样, `-` 对指针类型同样重载. 操作数可接受性由 sema 判定,
@@ -1833,22 +1866,24 @@ static LibcpNode* new_sub(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, Lib
 
   // num - num
   if (is_numeric(lhs->ty) && is_numeric(rhs->ty))
-    return mark_lowered(libcp_node_arith(ctx, ND_SUB, lhs, rhs, tok));
+    return mark_lowered(ctx, libcp_node_arith(ctx, ND_SUB, lhs, rhs, tok));
 
   // 指向 VLA 的指针 - num
   if (lhs->ty->base && lhs->ty->base->kind == TY_VLA)
-    return mark_lowered(libcp_node_arith(ctx, ND_SUB, lhs, scale_rhs(ctx, lhs->ty, rhs, tok), tok));
+    return mark_lowered(ctx,
+                        libcp_node_arith(ctx, ND_SUB, lhs, scale_rhs(ctx, lhs->ty, rhs, tok), tok));
 
   // ptr - num
   if (lhs->ty->base && is_integer(rhs->ty))
-    return mark_lowered(libcp_node_arith(ctx, ND_SUB, lhs, scale_rhs(ctx, lhs->ty, rhs, tok), tok));
+    return mark_lowered(ctx,
+                        libcp_node_arith(ctx, ND_SUB, lhs, scale_rhs(ctx, lhs->ty, rhs, tok), tok));
 
   // ptr - ptr: 返回两者之间相隔多少个元素. 差值本身是元素个数,
   // 因此类型为 long 且不再转换; 只有其后的除法被转换. 减法节点
   // 也带标记 - 它是原始字节差, 会像构建出的 `ptr + num` 一样在
   // `DIV` 之下经过发射器. 走到这里时数值对与指针-数值组合已在上面
   // 筛掉, 按 sema 的接受性判定, 剩下的组合两侧都带 base.
-  LibcpNode* node = mark_lowered(libcp_node_binary(ctx, ND_SUB, lhs, rhs, tok));
+  LibcpNode* node = mark_lowered(ctx, libcp_node_binary(ctx, ND_SUB, lhs, rhs, tok));
   node->ty        = libcp_type_builtin(BT_LONG);
   return libcp_node_arith(ctx, ND_DIV, node, libcp_node_num(ctx, lhs->ty->base->size, tok), tok);
 }
@@ -1870,7 +1905,7 @@ static LibcpNode* compute_vla_size(LibcpContext* ctx, LibcpType* ty, LibcpToken*
   else
     base_sz = libcp_node_num(ctx, ty->base->size, tok);
 
-  cg_type(ty)->vla_size = new_lvar("", libcp_type_builtin(BT_ULONG));
+  cg_type(ty)->vla_size = new_lvar(ctx, "", libcp_type_builtin(BT_ULONG));
   LibcpNode* expr = libcp_node_binary(ctx,
                                       ND_ASSIGN,
                                       libcp_node_var(ctx, cg_type(ty)->vla_size, tok),
@@ -2074,7 +2109,7 @@ static LibcpNode*
   // 加法情形收到的操作数已经过 new_add/new_sub (这里把读-改-写
   // 的值与它缩放后的操作数组合), 所以也只是普通的机器算术节点.
   if (op == ND_ADD || op == ND_SUB)
-    return mark_lowered(libcp_node_arith(ctx, op, lhs, rhs, tok));
+    return mark_lowered(ctx, libcp_node_arith(ctx, op, lhs, rhs, tok));
 
   LibcpNode* node = libcp_node_binary(ctx, op, lhs, rhs, tok);
   libcp_node_annotate_type(ctx, node);
@@ -2119,7 +2154,7 @@ static LibcpNode* to_assign(LibcpContext* ctx, LibcpNode* node) {
     LibcpNode* operand = node->lhs->lhs;
     bool arrow         = node->lhs->access.arrow_tok;
     LibcpObj* var =
-        new_lvar("", libcp_type_pointer_to(ctx, arrow ? operand->ty->base : operand->ty));
+        new_lvar(ctx, "", libcp_type_pointer_to(ctx, arrow ? operand->ty->base : operand->ty));
     LibcpNode* addr = arrow ? operand : libcp_node_unary(ctx, ND_ADDR, operand, tok);
 
     LibcpNode* expr1 = libcp_node_binary(ctx, ND_ASSIGN, libcp_node_var(ctx, var, tok), addr, tok);
@@ -2168,10 +2203,10 @@ static LibcpNode* to_assign(LibcpContext* ctx, LibcpNode* node) {
     LibcpNode head = {};
     LibcpNode* cur = &head;
 
-    LibcpObj* addr = new_lvar("", libcp_type_pointer_to(ctx, node->lhs->ty));
-    LibcpObj* val  = new_lvar("", rhs->ty);
-    LibcpObj* old  = new_lvar("", node->lhs->ty);
-    LibcpObj* new  = new_lvar("", node->lhs->ty);
+    LibcpObj* addr = new_lvar(ctx, "", libcp_type_pointer_to(ctx, node->lhs->ty));
+    LibcpObj* val  = new_lvar(ctx, "", rhs->ty);
+    LibcpObj* old  = new_lvar(ctx, "", node->lhs->ty);
+    LibcpObj* new  = new_lvar(ctx, "", node->lhs->ty);
 
     cur = cur->next =
         libcp_node_unary(ctx,
@@ -2240,7 +2275,7 @@ static LibcpNode* to_assign(LibcpContext* ctx, LibcpNode* node) {
   }
 
   // 把 `A op= B` 转换成 `tmp = &A, *tmp = *tmp op B`.
-  LibcpObj* var = new_lvar("", libcp_type_pointer_to(ctx, node->lhs->ty));
+  LibcpObj* var = new_lvar(ctx, "", libcp_type_pointer_to(ctx, node->lhs->ty));
 
   LibcpNode* expr1 = libcp_node_binary(ctx,
                                        ND_ASSIGN,
@@ -2379,7 +2414,7 @@ static void shape_node(LibcpContext* ctx, LibcpNode* node) {
       // 落入栈帧.
       shape_children(ctx, node);
       if (node->ty->kind == TY_STRUCT || node->ty->kind == TY_UNION)
-        cg(node)->ret_buffer = new_lvar("", node->ty);
+        cg(node)->ret_buffer = new_lvar(ctx, "", node->ty);
       return;
     case ND_COND:
       // 两种写法都保持自己的形态: GNU 的 `a ?: b` 在 gen_expr 中直接
@@ -2477,6 +2512,177 @@ static void shape(LibcpContext* ctx, LibcpObj* prog) {
     current_fn = fn;
     shape_chain(ctx, &fn->body);
     resolve_label_refs(ctx, fn);
+  }
+}
+
+// verify_shaping 的下降与整形 pass 的触达面一致: 六条不变量全部按
+// 整形后的终态检查, 所以扫描到的树必须恰好是 pass 与发射器都会走到的
+// 那部分. 特例与 shape_node 的特例一一对应 (sizeof 的操作数不求值,
+// _Generic 只走选中关联, case 与标签语句只下潜 lhs, 声明记录的初始化器
+// 走显式路径), 初始化器树内发现的残留归属 init-explicit: 它说明该树
+// 没有被 shape_init_exprs 显式遍历过.
+static void verify_node(LibcpContext* ctx, LibcpNode* node, LibcpObj* fn, bool in_init);
+
+// 初始化器树的显式路径: 与 shape_init_exprs 同构遍历.
+static void verify_init_tree(LibcpContext* ctx, LibcpInitTree* init, LibcpObj* fn) {
+  if (!init)
+    return;
+
+  if (init->expr) {
+    verify_node(ctx, init->expr, fn, true);
+    return;
+  }
+
+  if (!init->children)
+    return;
+
+  if (init->ty->kind == TY_ARRAY) {
+    for (int i = 0; i < init->ty->array_len; i++)
+      verify_init_tree(ctx, init->children[i], fn);
+    return;
+  }
+
+  for (LibcpMember* mem = init->ty->members; mem; mem = mem->next)
+    verify_init_tree(ctx, init->children[mem->idx], fn);
+}
+
+static void verify_node(LibcpContext* ctx, LibcpNode* node, LibcpObj* fn, bool in_init) {
+  if (!node)
+    return;
+
+  switch (node->kind) {
+    case ND_TYPEDEF:
+    case ND_ENUM_CONST:
+    case ND_GVAR_DECL:
+    case ND_COMPOUND_LITERAL:
+    case ND_INCDEC:
+      // shape_chain 无条件摘除的记录种类与 shape_node 无条件改写的
+      // 构造: 留在可达位置就是改写顺序被打破的残留 (不变量 1).
+      if (in_init)
+        shaping_invariant_die(ctx, node, 6, "init-explicit");
+      shaping_invariant_die(ctx, node, 1, "postorder");
+    case ND_FUNCDEF:
+      // 嵌套函数定义只能通过程序列表的整形入口抵达: 从宿主函数体
+      // 可达就是摘链失败, 它的函数体也面临二次整形 (不变量 5).
+      shaping_invariant_die(ctx, node, 5, "shape-once");
+    case ND_ASSIGN:
+      // 复合赋值被 pass 无条件改写成读-改-写形态: 带运算符到达出口
+      // 即残留 (不变量 1).
+      if (node->assign.op) {
+        if (in_init)
+          shaping_invariant_die(ctx, node, 6, "init-explicit");
+        shaping_invariant_die(ctx, node, 1, "postorder");
+      }
+      break;
+    case ND_SIZEOF: {
+      // VLA 的 sizeof 被 pass 无条件改写成逗号表达式: 到达出口即残留.
+      LibcpType* ty = node->ty_op ? node->ty_op : node->lhs->ty;
+      if (ty->kind == TY_VLA) {
+        if (in_init)
+          shaping_invariant_die(ctx, node, 6, "init-explicit");
+        shaping_invariant_die(ctx, node, 1, "postorder");
+      }
+      // 操作数只定型不求值, 不在发射路径上, 与 pass 一致不下降.
+      return;
+    }
+    case ND_DECL:
+      // 块作用域 static 的初始化器不整形也不发射 (镜像 pass 的跳过);
+      // 其余声明记录的类型不得再涉及 VLA (展开逃逸即残留), 它的
+      // 初始化器树由发射器在 gen_stmt 就地摊开, 走显式路径的检查.
+      if (node->decl.attr.is_static)
+        return;
+      if (decl_needs_vla_size(node))
+        shaping_invariant_die(ctx, node, 1, "postorder");
+      verify_init_tree(ctx, node->decl.init_resolved, fn);
+      return;
+    case ND_WHILE:
+    case ND_DO:
+    case ND_FOR: {
+      // 控制节点的标签字段必须完备 (不变量 2): 发射器按最内层标签
+      // 解析 break 与 continue, 缺一个标签就是缺一个跳转目标.
+      if (!cg(node)->brk_label || !cg(node)->cont_label)
+        shaping_invariant_die(ctx, node, 2, "label-order");
+      // gen_stmt 的 for 只有一个 init 语句槽: 多语句 init 链没有被
+      // 归约成块时, 链尾语句会被发射器静默丢弃, 也是残留 (不变量 1).
+      if (node->kind == ND_FOR && node->ctrl.init && node->ctrl.init->next)
+        shaping_invariant_die(ctx, node->ctrl.init, 1, "postorder");
+      break;
+    }
+    case ND_SWITCH: {
+      if (!cg(node)->brk_label)
+        shaping_invariant_die(ctx, node, 2, "label-order");
+      // 重入一个已挂链的 case 会把链头挂到自己身上形成环 (不变量 4):
+      // 发射器沿链发射比较, 环即无限发射. 快慢指针检测, 无环链线性
+      // 结束.
+      LibcpNode* slow = cg(node)->case_next;
+      LibcpNode* fast = slow;
+      while (fast && (fast = cg(fast)->case_next)) {
+        slow = cg(slow)->case_next;
+        fast = cg(fast)->case_next;
+        if (slow == fast)
+          shaping_invariant_die(ctx, node, 4, "no-reentry");
+      }
+      break;
+    }
+    case ND_CASE:
+    case ND_LABEL:
+      if (!cg(node)->unique_label)
+        shaping_invariant_die(ctx, node, 2, "label-order");
+      verify_node(ctx, node->lhs, fn, in_init);
+      return;
+    case ND_GOTO:
+    case ND_LABEL_VAL:
+      // goto 与标签值引用已在 resolve_label_refs 与标签配对: 跳转
+      // 目标必须有名 (不变量 2).
+      if (!cg(node)->unique_label)
+        shaping_invariant_die(ctx, node, 2, "label-order");
+      return;
+    case ND_VAR:
+      // 树中引用的局部变量 (参数与改写临时槽) 必须归属当前函数
+      // (不变量 3): 错函数的槽拿到的是错帧的偏移.
+      if (node->decl.var->is_local && !fn_owns_local(fn, node->decl.var))
+        shaping_invariant_die(ctx, node, 3, "per-fn-slots");
+      return;
+    case ND_FUNCALL:
+      // 返回 struct/union 的调用必须已有返回缓冲区槽且归属当前函数
+      // (不变量 3): 发射器读它的栈帧偏移.
+      if (node->ty->kind == TY_STRUCT || node->ty->kind == TY_UNION) {
+        LibcpObj* buf = cg(node)->ret_buffer;
+        if (!buf || !fn_owns_local(fn, buf))
+          shaping_invariant_die(ctx, node, 3, "per-fn-slots");
+      }
+      break;
+    case ND_GENERIC:
+      // 只有被选中的关联在发射路径上; 控制表达式与未选中分支只定型,
+      // 与 pass 一致只下降选中结果.
+      verify_node(ctx, node->ctrl.generic_sel, fn, in_init);
+      return;
+    default: break;
+  }
+
+  // 下降与 shape_children 同构: 列表字段沿链走, 单字段各下降一次.
+  for (int i = 0, count = libcp_node_child_count(node); i < count; i++) {
+    LibcpNodeChild child = libcp_node_child_at(node, i);
+    if (!child.is_list) {
+      verify_node(ctx, (LibcpNode*)child.node, fn, in_init);
+      continue;
+    }
+    for (LibcpNode* n = (LibcpNode*)child.node; n; n = n->next)
+      verify_node(ctx, n, fn, in_init);
+  }
+}
+
+// 整形 pass 出口的常驻检查 (ADR 0004): 每次编译在槽位分配与任何发射
+// 之前, 对每个函数体单趟线性扫描六条不变量的终态后果, 违反即以
+// internal compiler error: shaping invariant N (短名) 终止. 常驻无构建
+// 开关 - 自举与第三方路径因此与普通编译享有同一份护栏, 发射字节不受
+// 影响 (它只读不改).
+static void verify_shaping(LibcpContext* ctx, LibcpObj* prog) {
+  for (LibcpObj* fn = prog; fn; fn = fn->next) {
+    if (!fn->is_function || !fn->is_definition)
+      continue;
+    for (LibcpNode* node = fn->body; node; node = node->next)
+      verify_node(ctx, node, fn, false);
   }
 }
 
@@ -2776,6 +2982,10 @@ void codegen(LibcpContext* ctx, LibcpObj* prog, FILE* out) {
   // 在它之前不得进行任何分配或发射 (不变量 2 与 3). 标签的名字在分配时
   // 逐个向 context 取号, 入口不预取.
   shape(ctx, prog);
+
+  // 不变量的终态检查紧跟整形出口, 先于槽位分配与任何发射: 违反在这里
+  // 以编号终止, 而不是在发射器崩溃或静默产出错码.
+  verify_shaping(ctx, prog);
 
   assign_lvar_offsets(prog);
   emit_data(prog);
