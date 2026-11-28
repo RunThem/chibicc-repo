@@ -2005,7 +2005,7 @@ static bool
 // 定型, 而不是按这些规则的副本; sema 自己在降级中也这样调用. `node->ty`
 // 判断使它幂等, 因此每棵子树恰好被标注一次 - 这也是消费者不得对同一
 // 子树运行两次自己的整形的原因: 这道防线只阻止第二次 *标注*, 不阻止
-// 第二次 *降级* (PLAN 契约 3(d)).
+// 第二次 *降级* (不变量 4 no-reentry).
 void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
   if (!node || node->ty)
     return;

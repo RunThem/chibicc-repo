@@ -160,12 +160,19 @@ check_fact "D7 function count" "$d7_count" first_number \
   '当前 [0-9]+ 个\.' \
   '本章的 [0-9]+ 个函数'
 
-# 整形不变量条目: codegen.c 文件头的编号行是事实; docs/08 的 8.5.1
-# 小节必须同数同名同序, 且两处正文的计数句都用阿拉伯数字复述.
+# 整形不变量条目: codegen.c 文件头的编号行是事实, 同一文件头的引导句
+# 计数须与条目数一致; docs/08 的 8.5.1 小节必须同数同名同序, 且两处
+# 正文的计数句都用阿拉伯数字复述.
 invariant_names='postorder|label-order|per-fn-slots|no-reentry|shape-once|init-explicit'
 invariant_count=$(grep -cE "^// +[0-9]+\. (${invariant_names}): " codegen.c || true)
 [ "$invariant_count" -gt 0 ] ||
   report "codegen.c: no numbered shaping invariant entries found"
+# 引导句在 codegen.c 文件头, check_fact 只扫 docs, 须单独与条目数比对.
+cgc_hdr_count=$({ grep -oE '遵守以下 [0-9]+ 条不变量' codegen.c || true; } |
+  head -1 | first_number)
+if [ "$cgc_hdr_count" != "$invariant_count" ]; then
+  report "codegen.c: guide sentence count is ${cgc_hdr_count:-<none>}, numbered entries say $invariant_count"
+fi
 cgc_invariants=$(grep -E "^// +[0-9]+\. (${invariant_names}): " codegen.c |
   sed -E 's!^// +[0-9]+\. ([a-z-]+): .*$!\1!' || true)
 docs_invariants=$(grep -E "^[0-9]+\. \*\*(${invariant_names})\*\*" docs/08-codegen.md |
