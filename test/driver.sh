@@ -173,6 +173,23 @@ check 'multiple inputs with -o and -S'
 ! $chibicc -E -o $tmp/out $tmp/foo.c $tmp/bar.c 2>/dev/null
 check 'multiple inputs with -o and -E'
 
+# -o 加多输入加只读通道同样拒绝: 每个输入截断式重写同一个 -o 文件, 只有
+# 最后一个输入的输出存活. 逐通道锁: 拒绝判定用停止层派生谓词, 所有通道
+# 都命中; 若改回逐选项罗列并漏抄一个, 该锁当场红.
+for opt in $channels; do
+    rm -f $tmp/out
+    ! $chibicc $opt -o $tmp/out $tmp/foo.c $tmp/bar.c 2>/dev/null
+    check "multiple inputs with -o and $opt"
+    [ ! -e $tmp/out ]
+    check "multiple inputs with -o and $opt write no output"
+done
+
+# 单输入加 -o 加只读通道保持可用: 通道输出写进 -o 文件.
+rm -f $tmp/out
+$chibicc -dump-tokens -o $tmp/out $tmp/foo.c 2>/dev/null
+[ -s $tmp/out ]
+check 'single input with -o and a read-only channel'
+
 # Run linker
 rm -f $tmp/foo
 echo 'int main() { return 0; }' | $chibicc -o $tmp/foo -xc -xc -

@@ -1010,8 +1010,14 @@ int main(int argc, char** argv) {
     return cc1();
   }
 
-  if (input_paths.len > 1 && opt_o && (opt_c || opt_S || opt_E))
-    driver_error(ctx, NULL, "cannot specify '-o' with '-c,' '-S' or '-E' with multiple files");
+  // -o 加多输入时, -c/-S/-E 与只读通道 (停止层非空) 每个输入各写一次 -o,
+  // 截断式互写使只有最后一个输入的输出存活, 因此拒绝. 通道成分用停止层
+  // 派生谓词判定, 不逐个点名通道选项.
+  if (input_paths.len > 1 && opt_o && (opt_c || opt_S || opt_E || opt_stop_layer != STOP_NONE))
+    driver_error(ctx,
+                 NULL,
+                 "cannot specify '-o' with '-c,' '-S,' '-E' or a read-only channel"
+                 " with multiple files");
 
   LibcpStringArray ld_args = {};
 
