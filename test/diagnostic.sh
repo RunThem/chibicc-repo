@@ -17,13 +17,14 @@
 # 覆盖清单: 判定表 A 15 处 + B 4 处 + C 11 处 + D 3 处 = 拆分线终态 parse.c 的全部 33 处
 # error_tok(B/C/D 18 处此后移入 sema.c);
 # 判定表 E 10 处中的 9 处, 另加 e11/e12(C2 审计修复的 enum 常量越界诊断:
-# 显式值与隐式递增各一例) 与 e13(for-init 链的同名重复声明); f 系列 18 处
+# 显式值与隐式递增各一例) 与 e13(for-init 链的同名重复声明); f 系列 31 处
 # (A0.1 的 9 处, 夹在降级里的检查; 2026-09-29 基线缺陷修复随修锁定的 f10/f11;
 # 2026-10-19 审计修复的 f12; 2026-11-25 审计修复的 f13-f16: sema 通用左值检查;
-# f17/f18: TY_VLA 与 TY_FUNC 拒绝路径);
+# f17/f18: TY_VLA 与 TY_FUNC 拒绝路径; 2026-11-28 接受性收紧的 f19-f31: 指针
+# 算术的整数操作数与对象指针约束, spec #51 工单 #53);
 # g 系列 11 处 (2026-10-19 审计修复: u8 拼接与位域宽度
 # 校验; 2026-10-20 审计修复: struct/union tag 重定义; 2026-10-21 审计修复: 整数常量
-# 溢出诊断). 合计 75 例. 唯一未覆盖: sema.c 的 "redeclared as a different kind of
+# 溢出诊断). 合计 88 例. 唯一未覆盖: sema.c 的 "redeclared as a different kind of
 # symbol" - find_func 只返回 is_function 为真的对象, 该守卫恒假, 当前树中不可达.
 # 另: 文件域 "void x;" 当前被接受(无检查), 亦无用例.
 #
@@ -490,7 +491,7 @@ WANT
 #   f02/f03 同一检查, 但只有经 to_assign / new_inc_dec 降级后才到达(A5.1 搬走降级);
 #   f04 裸 `p + q` 的 invalid operands: sema 标注 pass 的 canonical 接受性谓词
 #       (A4.1 搬走 new_add, 检查留 sema; #52 起裸形态, 复合赋值与常量求值器
-#       共用该谓词, 下标与自增自减的归位属 #54/#53);
+#       共用该谓词, #53 起自增自减同判, 下标的归位属 #54);
 #   f05 resolve_labels 的配对检查(A2.1 搬走标签分配, 检查留 sema);
 #   f06 常量表达式里的下标 - 今天 add_type 已把它降成 DEREF, eval2 没有 DEREF 的 case,
 #       落到函数末尾的 error_tok; A1.1 给 eval 补上忠实的 ND_SUBSCRIPT 之后, 这条路径必须
@@ -679,6 +680,137 @@ SNIP
 expect f18_function_assign <<'WANT'
 f18_function_assign.c:1: int f(void); int main() { f = 0; }
                                                    ^ not an lvalue
+WANT
+
+# f19-f31: 2026-11-28 接受性收紧 (#53, ADR 0003): 指针侧的加减操作数必须是
+# 整数, 且指针必须指向对象类型 - flonum, struct 与函数指针 (含函数指示符)
+# 参与算术一律拒绝, ++/-- 以 (左值, 整数 1) 接入同一判定, 细则对照系统 gcc
+# 核定. 其中 f25/f28/f31 是 #52 后现行已拒但未锁的组合, 随本组补锁; 其余
+# 各例此前被静默错发射或令编译器崩溃 (scale_rhs 解引用 NULL base, 上游
+# 继承的 add 侧洞, 减法侧同型洞已由 2026-09-29 守卫单独修过). gcc 对函数
+# 指针算术默认仅 -Wpointer-arith 警告, 按 ADR 0003 拒绝是有意偏离.
+snippet f19_add_ptr_flonum <<'SNIP'
+void f(int *p) { p + 3.0; }
+SNIP
+
+expect f19_add_ptr_flonum <<'WANT'
+f19_add_ptr_flonum.c:1: void f(int *p) { p + 3.0; }
+                                           ^ invalid operands
+WANT
+
+snippet f20_add_flonum_ptr <<'SNIP'
+void f(int *p) { 3.0 + p; }
+SNIP
+
+expect f20_add_flonum_ptr <<'WANT'
+f20_add_flonum_ptr.c:1: void f(int *p) { 3.0 + p; }
+                                             ^ invalid operands
+WANT
+
+snippet f21_add_ptr_struct <<'SNIP'
+struct S { int x; };
+void f(int *p, struct S s) { p + s; }
+SNIP
+
+expect f21_add_ptr_struct <<'WANT'
+f21_add_ptr_struct.c:2: void f(int *p, struct S s) { p + s; }
+                                                       ^ invalid operands
+WANT
+
+snippet f22_add_struct_int <<'SNIP'
+struct S { int x; };
+void f(struct S s) { s + 1; }
+SNIP
+
+expect f22_add_struct_int <<'WANT'
+f22_add_struct_int.c:2: void f(struct S s) { s + 1; }
+                                               ^ invalid operands
+WANT
+
+snippet f23_add_func_designator <<'SNIP'
+void foo(void);
+void f(void) { foo + 1; }
+SNIP
+
+expect f23_add_func_designator <<'WANT'
+f23_add_func_designator.c:2: void f(void) { foo + 1; }
+                                                ^ invalid operands
+WANT
+
+snippet f24_sub_vla_ptr_flonum <<'SNIP'
+void f(int n) { int v[n]; int (*vp)[n] = &v; vp - 3.0; }
+SNIP
+
+expect f24_sub_vla_ptr_flonum <<'WANT'
+f24_sub_vla_ptr_flonum.c:1: void f(int n) { int v[n]; int (*vp)[n] = &v; vp - 3.0; }
+                                                                            ^ invalid operands
+WANT
+
+snippet f25_compound_add_ptr_ptr <<'SNIP'
+void f(int *p, int *q) { p += q; }
+SNIP
+
+expect f25_compound_add_ptr_ptr <<'WANT'
+f25_compound_add_ptr_ptr.c:1: void f(int *p, int *q) { p += q; }
+                                                         ^ invalid operands
+WANT
+
+snippet f26_compound_add_ptr_flonum <<'SNIP'
+void f(int *p) { p += 3.0; }
+SNIP
+
+expect f26_compound_add_ptr_flonum <<'WANT'
+f26_compound_add_ptr_flonum.c:1: void f(int *p) { p += 3.0; }
+                                                    ^ invalid operands
+WANT
+
+snippet f27_compound_add_struct_int <<'SNIP'
+struct S { int x; };
+void f(struct S s) { s += 1; }
+SNIP
+
+expect f27_compound_add_struct_int <<'WANT'
+f27_compound_add_struct_int.c:2: void f(struct S s) { s += 1; }
+                                                        ^ invalid operands
+WANT
+
+snippet f28_compound_sub_struct_int <<'SNIP'
+struct S { int x; };
+void f(struct S s) { s -= 1; }
+SNIP
+
+expect f28_compound_sub_struct_int <<'WANT'
+f28_compound_sub_struct_int.c:2: void f(struct S s) { s -= 1; }
+                                                        ^ invalid operands
+WANT
+
+snippet f29_incdec_struct <<'SNIP'
+struct S { int x; };
+void f(struct S s) { s++; }
+SNIP
+
+expect f29_incdec_struct <<'WANT'
+f29_incdec_struct.c:2: void f(struct S s) { s++; }
+                                             ^ invalid operands
+WANT
+
+snippet f30_incdec_func_ptr <<'SNIP'
+void foo(void);
+void f(void) { void (*fp)(void) = foo; fp++; }
+SNIP
+
+expect f30_incdec_func_ptr <<'WANT'
+f30_incdec_func_ptr.c:2: void f(void) { void (*fp)(void) = foo; fp++; }
+                                                                  ^ invalid operands
+WANT
+
+snippet f31_sub_ptr_flonum <<'SNIP'
+void f(int *p) { p - 3.0; }
+SNIP
+
+expect f31_sub_ptr_flonum <<'WANT'
+f31_sub_ptr_flonum.c:1: void f(int *p) { p - 3.0; }
+                                           ^ invalid operands
 WANT
 
 # ---- g 系列: 2026-10-19 审计修复的新检查 (11 处) ----
