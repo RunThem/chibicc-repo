@@ -1,19 +1,21 @@
 // 本文件把标注树变成 x86-64 汇编, 同时承载 shaping pass - 旧流水线中把
 // 忠实树改写成发射器所理解形状的那部分. 这个 pass 对每个函数运行一次,
 // 在分配或发射任何东西之前 (codegen-direct 路线把它
-// 的各部分逐步搬到这里), 并遵守六条不变量:
+// 的各部分逐步搬到这里), 并遵守以下 6 条不变量 (编号与短名与
+// docs/08-codegen.md 8.5.1 共引):
 //
-//  (a) 后序: 节点的子树先于该节点被改写 - 外层改写可以依赖内层改写;
-//  (b) 阶段顺序: 所有表达式与声明 shaping 都在控制流标签分配之前完成,
-//      因此第一阶段构造的循环仍能拿到自己的标签;
-//  (c) 每函数上下文: 改写创建的临时槽追加到当前函数的局部变量上,
-//      且每个槽都在 assign_lvar_offsets 运行之前就已存在;
-//  (d) 不重入: pass 构造的子树在构造时即已降级, 且 pass 从不再次遍历
-//      自己改写过的子树 - 树中不存在能把它引回去的别名;
-//  (e) 只访问一次: 嵌套函数体只从程序列表 shaping 恰好一次, 绝不通过
-//      宿主函数体抵达;
-//  (f) 初始化器不在自然路径上: 已 resolve 的初始化器树由 shape_init_exprs
-//      显式遍历, 绝不通过下降节点的字段抵达.
+//  1. postorder: 表达式与声明的改写是后序 - 节点的子树先于该节点被
+//     改写, 外层改写可以依赖内层改写;
+//  2. label-order: 循环与 switch 在进入子树之前先取得自己的标签,
+//     因此整形中新建的循环也能拿到自己的标签;
+//  3. per-fn-slots: 改写创建的临时槽追加到当前函数的局部变量上,
+//     且每个槽都在 assign_lvar_offsets 运行之前就已存在;
+//  4. no-reentry: pass 构造的子树在构造时即已是整形后的形态, 且 pass
+//     从不再次遍历自己改写过的子树 - 树中不存在能把它引回去的别名;
+//  5. shape-once: 嵌套函数体只从程序列表整形恰好一次, 绝不通过宿主
+//     函数体抵达;
+//  6. init-explicit: 已 resolve 的初始化器树由 shape_init_exprs 显式
+//     遍历, 绝不通过下降节点的字段抵达.
 //
 // 加法运算符是发射器自己执行的唯一一处降级: 忠实的 `+`/`-` 到达时
 // 未做缩放, gen_expr 在发射它之前把节点替换为 new_add/new_sub 的产物
@@ -1628,7 +1630,7 @@ static void gen_stmt(LibcpContext* ctx, LibcpNode* node) {
 // 在发射时解析到最内层目标), 展开带 VLA 的声明记录, 并把复合赋值与
 // inc/dec, VLA sizeof, 复合字面量等改写成发射器读取的形式. 这些下降里
 // 原先附带的检查 - 游离诊断, 未声明标签的配对和操作数检查 - 留在 sema,
-// 所以这个 pass 只处理通过检查的树. 它遵循的六条不变式写在文件开头.
+// 所以这个 pass 只处理通过检查的树. 它遵循的六条不变量写在文件开头.
 //
 // 标签名保持 `.L..%d` 格式, 沿用 sema 匿名对象所用的同一个编号空间:
 // 每个标签都向 context 取一个号, 取到即消耗, 因此后端自己发出的号不会
@@ -1685,7 +1687,7 @@ static bool decl_needs_vla_size(LibcpNode* node) {
 // 留下来的声明保持原位交给发射器 (PLAN B1.2b), 其它记录 - typedef,
 // 枚举常量, extern 声明与 [GNU] 嵌套函数定义 - 完全不产生语句, 在这里
 // 被摘链 (PLAN A8.2). 嵌套函数体不从这里进入: 程序列表才是它的归属,
-// 这个 pass 从那里恰好遍历它一次 (contract 3(e)).
+// 这个 pass 从那里恰好遍历它一次 (不变量 5 shape-once).
 static void shape_chain(LibcpContext* ctx, LibcpNode** head) {
   for (LibcpNode** pp = head; *pp;) {
     LibcpNode* n = *pp;
@@ -1762,7 +1764,7 @@ static void shape_children(LibcpContext* ctx, LibcpNode* node) {
 }
 
 // 复合赋值改写引入的临时变量是消费者的槽位: 在这里创建, 以便在
-// assign_lvar_offsets 运行前进入栈帧布局 (PLAN contract 3).
+// assign_lvar_offsets 运行前进入栈帧布局 (不变量 3 per-fn-slots).
 static LibcpObj* new_lvar(char* name, LibcpType* ty) {
   LibcpObj* var      = calloc(1, sizeof(LibcpObj));
   var->name          = name;
@@ -1892,8 +1894,8 @@ static LibcpNode* vla_size_expr(LibcpContext* ctx, LibcpType* ty, LibcpToken* to
 
 // 一条初始化赋值的赋值目标表达式 (PLAN A8.1, 从 sema 移来):
 // 从变量到该记录所初始化元素的路径. 下标步骤直接构建为缩放加法
-// 之上的解引用 - 忠实下标会降级成的形状 - 因此中间节点不需要
-// 再走一遍 (contract 3(d)).
+// 之上的解引用 - 忠实下标会被整形成的形状 - 因此中间节点不需要
+// 再走一遍 (不变量 4 no-reentry).
 static LibcpNode* init_desg_expr(LibcpContext* ctx, LibcpInitPath* desg, LibcpToken* tok) {
   if (desg->var)
     return libcp_node_var(ctx, desg->var, tok);
@@ -2200,9 +2202,9 @@ static LibcpNode* to_assign(LibcpContext* ctx, LibcpNode* node) {
     LibcpNode* loop = libcp_node_new(ctx, ND_DO, tok);
 
     // 重试循环在这里取自己的标签, 而不经过 shape_node 下潜: 它
-    // 的内部是 codegen 构建的降级形态, 没有需要整形的控制流 (内部
+    // 的内部是 codegen 构建的已整形形态, 没有需要整形的控制流 (内部
     // 没有循环, switch, break 或标签), 而下潜会对本 pass 刚构建的
-    // 节点重复执行表达式分支 (contract 3(d) - 快照正好抓到这一点:
+    // 节点重复执行表达式分支 (不变量 4 no-reentry - 快照正好抓到这一点:
     // 循环体的操作数被转换了两次). 分配顺序 - 先 break 后 continue,
     // 且在到达外层语句的那个时点 - 与整树下潜会产生的顺序一致.
     cg(loop)->brk_label  = new_label(ctx);
@@ -2771,7 +2773,7 @@ void codegen(LibcpContext* ctx, LibcpObj* prog, FILE* out) {
   }
 
   // 整形遍最先运行: 它填充 gen_stmt 读取的标签字段并解析 goto 引用,
-  // 在它之前不得进行任何分配或发射 (PLAN 契约 3). 标签的名字在分配时
+  // 在它之前不得进行任何分配或发射 (不变量 2 与 3). 标签的名字在分配时
   // 逐个向 context 取号, 入口不预取.
   shape(ctx, prog);
 

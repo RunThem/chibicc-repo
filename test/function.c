@@ -221,7 +221,7 @@ int early_def(void) { return __func__[0]; }
 int late_declared(void) { return __func__[0]; }
 
 // PLAN A10.2: a nested function whose body carries a loop and a
-// label-value jump table (the contracts 3(e)/4 intersection).
+// label-value jump table (invariant 5 shape-once / PLAN contract 4).
 int nested_probe(void) {
   int f(int n) {
     static void *tab[3] = {&&l0, &&l1, &&l2};
