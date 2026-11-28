@@ -274,15 +274,31 @@ static FileType parse_opt_x(char* s) {
 }
 
 // 只读通道表扫描: 命中表行时登记通道请求与已请求停止层并返回 true,
-// 未命中返回 false, 交给通用 if 链. 跨层组合保持今天的行为: cc1() 按
-// 停止层从早到晚分派, 先到的层赢, 因此停止层取更早的层, 与命令行上的
-// 出现顺序无关; 同层组合共享该层的一次前端工作, 不冲突.
+// 未命中返回 false, 交给通用 if 链. 跨层组合当场诊断: 已登记的请求都
+// 停在同一停止层 (更早的跨层组合已在这里退出), 新表行的停止层与之不
+// 同即是冲突; 对方取已请求的表序最早一行, 文案点名的两个选项按表序排
+// 列且指针是表行自带的选项字符串, 因此与命令行上的出现顺序无关. 同层
+// 组合不冲突, 仍共享该层的一次前端工作.
 static bool register_channel(char* arg) {
   for (int i = 0; i < (int)(sizeof(channel_table) / sizeof(*channel_table)); i++) {
     if (strcmp(arg, channel_table[i].option))
       continue;
+    if (opt_stop_layer != STOP_NONE && channel_table[i].layer != opt_stop_layer) {
+      // opt_stop_layer 非 STOP_NONE 必然来自一次登记, 因此已请求集合非
+      // 空, 扫描必然命中.
+      int j = 0;
+      while (!channel_requested[channel_table[j].channel])
+        j++;
+      const char* first  = j < i ? channel_table[j].option : channel_table[i].option;
+      const char* second = j < i ? channel_table[i].option : channel_table[j].option;
+      driver_error(ctx,
+                   NULL,
+                   "cannot combine %s and %s: they stop at different layers",
+                   first,
+                   second);
+    }
     channel_requested[channel_table[i].channel] = true;
-    if (opt_stop_layer == STOP_NONE || channel_table[i].layer < opt_stop_layer)
+    if (opt_stop_layer == STOP_NONE)
       opt_stop_layer = channel_table[i].layer;
     return true;
   }

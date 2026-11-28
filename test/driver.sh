@@ -134,6 +134,48 @@ done <<EOF
 $channels
 EOF
 
+# 跨层组合当场拒绝: 两个不同停止层的通道同给时报错退出非 0, 文案点名
+# 两个选项且与命令行顺序无关. 每行是 选项A|选项B|冻结文案; 两个方向各跑
+# 一遍, stderr 逐字等于冻结文案, stdout 不产出任何通道输出. 文案中的两个
+# 选项按通道表序排列, 因此交换命令行顺序文案不变.
+while IFS='|' read -r a b msg; do
+    ok=1
+    for combo in "$a $b" "$b $a"; do
+        rm -f $tmp/layer.out
+        $chibicc $combo $tmp/route.c > $tmp/layer.out 2> $tmp/layer.err
+        [ $? -ne 0 ] || ok=0
+        [ ! -s $tmp/layer.out ] || ok=0
+        [ "$(cat $tmp/layer.err)" = "$msg" ] || ok=0
+    done
+    if [ $ok -eq 0 ]; then
+        echo "$a $b stderr was:" >&2
+        cat $tmp/layer.err >&2
+    fi
+    [ $ok -eq 1 ]
+    check "cross-layer channels $a $b are rejected"
+done <<'EOF'
+-dump-tokens|-dump-ast|cannot combine -dump-tokens and -dump-ast: they stop at different layers
+-dump-ast|-verify-cst|cannot combine -verify-cst and -dump-ast: they stop at different layers
+-reconstruct|-dump-expansions|cannot combine -reconstruct and -dump-expansions: they stop at different layers
+-dump-expansions|-dump-ast|cannot combine -dump-expansions and -dump-ast: they stop at different layers
+EOF
+
+# 同层组合保留: 两个 raw 层通道一次运行, 共享该层一次前端工作, 退出 0
+# 且两条产出都在 (token dump 与按 token 流重建的原始字节).
+printf 'int same_layer;\n' > $tmp/same.c
+$chibicc -dump-tokens -reconstruct $tmp/same.c > $tmp/same.out 2> $tmp/same.err
+[ $? -eq 0 ] && grep -q 'T 1 4 ident same_layer' $tmp/same.out &&
+    grep -q '^int same_layer;$' $tmp/same.out
+check 'same-layer channels share one run'
+
+# 同层的 CST 与 provenance 组合同样保留; verify 通道成功时静默.
+$chibicc -dump-cst -verify-cst $tmp/same.c > $tmp/same-cst.out 2> $tmp/same-cst.err
+[ $? -eq 0 ] && grep -q '^TU' $tmp/same-cst.out && [ ! -s $tmp/same-cst.err ]
+check 'same-layer cst channels share one run'
+$chibicc -dump-expansions -verify-expansions $tmp/same.c > $tmp/same-exp.out 2> $tmp/same-exp.err
+[ $? -eq 0 ] && grep -q 'ident same_layer' $tmp/same-exp.out && [ ! -s $tmp/same-exp.err ]
+check 'same-layer expansion channels share one run'
+
 # -S
 echo 'int main() {}' | $chibicc -S -o- -xc - | grep -q 'main:'
 check -S
