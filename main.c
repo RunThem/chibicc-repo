@@ -51,6 +51,8 @@ typedef enum {
 // 只读通道表: 只读通道路由的单一事实来源. 每行把一个选项名登记到通道
 // 与停止层; 加新通道只写表一行, 再在对应停止层内写一次发射, 漏写路由
 // 在结构上不可能.
+// 行下标与 ChannelKind 枚举值按构造恒等: channel 列恒等于行号; 改表
+// (加行, 删行或调序) 时同步枚举, 保持该恒等.
 static const struct {
   const char* option;
   ChannelKind channel;
