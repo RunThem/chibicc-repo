@@ -17,15 +17,16 @@
 # 覆盖清单: 判定表 A 15 处 + B 4 处 + C 11 处 + D 3 处 = 拆分线终态 parse.c 的全部 33 处
 # error_tok(B/C/D 18 处此后移入 sema.c);
 # 判定表 E 10 处中的 9 处, 另加 e11/e12(C2 审计修复的 enum 常量越界诊断:
-# 显式值与隐式递增各一例) 与 e13(for-init 链的同名重复声明); f 系列 34 处
+# 显式值与隐式递增各一例) 与 e13(for-init 链的同名重复声明); f 系列 39 处
 # (A0.1 的 9 处, 夹在降级里的检查; 2026-09-29 基线缺陷修复随修锁定的 f10/f11;
 # 2026-10-19 审计修复的 f12; 2026-11-25 审计修复的 f13-f16: sema 通用左值检查;
 # f17/f18: TY_VLA 与 TY_FUNC 拒绝路径; 2026-11-28 接受性收紧的 f19-f31: 指针
 # 算术的整数操作数与对象指针约束, spec #51 工单 #53; 同日下标与裸加减同规的
-# f32-f34, 工单 #54);
+# f32-f34, 工单 #54; 同日 review 补锁的 f35-f39: 判定已同规但未锁例的
+# 复合减 flonum, 函数指针加减与 struct 相加);
 # g 系列 11 处 (2026-10-19 审计修复: u8 拼接与位域宽度
 # 校验; 2026-10-20 审计修复: struct/union tag 重定义; 2026-10-21 审计修复: 整数常量
-# 溢出诊断). 合计 91 例. 唯一未覆盖: sema.c 的 "redeclared as a different kind of
+# 溢出诊断). 合计 96 例. 唯一未覆盖: sema.c 的 "redeclared as a different kind of
 # symbol" - find_func 只返回 is_function 为真的对象, 该守卫恒假, 当前树中不可达.
 # 另: 文件域 "void x;" 当前被接受(无检查), 亦无用例.
 #
@@ -844,6 +845,58 @@ SNIP
 expect f34_subscript_ptr_flonum <<'WANT'
 f34_subscript_ptr_flonum.c:1: void f(int *p) { p[3.0]; }
                                                 ^ invalid operands
+WANT
+
+# f35-f39: 2026-11-28 review 补锁 (spec #51): 这些组合的判定在 #53/#54 已
+# 同规, 此前无用例 - 复合减的 flonum (`p -= 3.0`, 故事 7 点名), 函数指针的
+# 裸加与差 (`fp + 1`, `p + fp`, `fp - fp`), struct 相加 (`s + s`).
+snippet f35_compound_sub_ptr_flonum <<'SNIP'
+void f(int *p) { p -= 3.0; }
+SNIP
+
+expect f35_compound_sub_ptr_flonum <<'WANT'
+f35_compound_sub_ptr_flonum.c:1: void f(int *p) { p -= 3.0; }
+                                                    ^ invalid operands
+WANT
+
+snippet f36_add_func_ptr_int <<'SNIP'
+void foo(void);
+void f(void) { void (*fp)(void) = foo; fp + 1; }
+SNIP
+
+expect f36_add_func_ptr_int <<'WANT'
+f36_add_func_ptr_int.c:2: void f(void) { void (*fp)(void) = foo; fp + 1; }
+                                                                    ^ invalid operands
+WANT
+
+snippet f37_add_struct_struct <<'SNIP'
+struct S { int x; };
+void f(struct S s) { s + s; }
+SNIP
+
+expect f37_add_struct_struct <<'WANT'
+f37_add_struct_struct.c:2: void f(struct S s) { s + s; }
+                                                  ^ invalid operands
+WANT
+
+snippet f38_add_ptr_func_ptr <<'SNIP'
+void foo(void);
+void f(int *p) { void (*fp)(void) = foo; p + fp; }
+SNIP
+
+expect f38_add_ptr_func_ptr <<'WANT'
+f38_add_ptr_func_ptr.c:2: void f(int *p) { void (*fp)(void) = foo; p + fp; }
+                                                                     ^ invalid operands
+WANT
+
+snippet f39_sub_func_ptr_func_ptr <<'SNIP'
+void foo(void);
+void f(void) { void (*fp)(void) = foo; void (*fq)(void) = foo; fp - fq; }
+SNIP
+
+expect f39_sub_func_ptr_func_ptr <<'WANT'
+f39_sub_func_ptr_func_ptr.c:2: void f(void) { void (*fp)(void) = foo; void (*fq)(void) = foo; fp - fq; }
+                                                                                                 ^ invalid operands
 WANT
 
 # ---- g 系列: 2026-10-19 审计修复的新检查 (11 处) ----

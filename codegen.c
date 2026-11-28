@@ -1801,9 +1801,9 @@ static LibcpNode* mark_lowered(LibcpNode* node) {
 // 函数负责缩放.
 //
 // 它既是 codegen 自身 builder 调用的 helper, 也是发射器在发射时执行的
-// 忠实降级的定义 (PLAN B2); 无论哪条路径, 产物都带标记. 操作数可接受性
-// 由 sema 判定 (裸 `+`/`-`, 复合赋值与常量求值器走同一谓词): 本函数不
-// 检查, 只做定类型与缩放整形 (docs/02-architecture.md 2.4.5).
+// 忠实 `+`/`-` 整形的定义 (PLAN B2); 无论哪条路径, 产物都带标记. 操作数
+// 可接受性由 sema 判定 (裸 `+`/`-`, 复合赋值与常量求值器走同一谓词): 本
+// 函数不检查, 只做定类型与缩放整形 (docs/02-architecture.md 2.4.5).
 static LibcpNode* new_add(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, LibcpToken* tok) {
   libcp_node_annotate_type(ctx, lhs);
   libcp_node_annotate_type(ctx, rhs);
