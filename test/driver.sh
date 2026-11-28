@@ -88,6 +88,10 @@ if [ -n "$missing" ]; then
 fi
 check '--help lists every option'
 
+# The read-only channel section ends with the frozen priority sentence.
+grep -q '^ *这些通道优先于 -E, -M, -S 与 -c; 同给时后者被忽略\.$' $tmp/help
+check '--help states the read-only channel priority'
+
 rm -f $tmp/help-out
 $chibicc -h -o $tmp/help-out $tmp/empty.c > /dev/null 2>&1
 [ ! -e $tmp/help-out ]

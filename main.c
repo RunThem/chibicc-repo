@@ -164,6 +164,7 @@ static const char help_text[] =
     "  -verify-expansions        校验 provenance 不变量.\n"
     "  -dump-ast                 在 sema 之前打印忠实 AST.\n"
     "                            这些通道在汇编与链接之前停止; 输出到 -o 或标准输出.\n"
+    "                            这些通道优先于 -E, -M, -S 与 -c; 同给时后者被忽略.\n"
     "\n"
     "内部选项:\n"
     "  -cc1                      在库前端中运行一个翻译单元.\n"
