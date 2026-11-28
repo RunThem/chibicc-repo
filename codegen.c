@@ -21,10 +21,10 @@
 // 可观察后果断言, 违反即以 internal compiler error: shaping
 // invariant N (短名) 终止, 编号与短名与上述条目共引.
 //
-// 加法运算符是发射器自己执行的唯一一处降级: 忠实的 `+`/`-` 到达时
+// 加法运算符是发射器自己执行的唯一一处整形: 忠实的 `+`/`-` 到达时
 // 未做缩放, gen_expr 在发射它之前把节点替换为 new_add/new_sub 的产物
 // (PLAN B2). 这两个构造函数建出的节点带 `is_lowered` 标记, 发射器据此
-// 把已降级的节点 - gen_addr 构造的 `x[y]` 地址, 复合赋值已缩放的运算数
+// 把已整形的节点 - gen_addr 构造的 `x[y]` 地址, 复合赋值已缩放的运算数
 // - 与忠实的节点区分开.
 //
 // 这个 pass 还掌管标签命名空间与临时槽 (返回缓冲区, VLA 尺寸槽等);
@@ -77,7 +77,7 @@ static char* argreg64[] = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
 static LibcpObj* current_fn;
 
 // 以前放在公共 LibcpNode/LibcpType/LibcpObj 结构体上的 codegen 私有状态
-// (PLAN L1). 面向库的形状只保留源码与 sema 放上去的东西; 标签, 降级标记,
+// (PLAN L1). 面向库的形状只保留源码与 sema 放上去的东西; 标签, 整形标记,
 // 调用槽和 VLA 尺寸槽在这里以指针为键. 条目惰性创建, 存活到进程结束,
 // 与本消费者的其他分配一样.
 typedef struct CgNode CgNode;
@@ -334,8 +334,8 @@ static void gen_addr(LibcpContext* ctx, LibcpNode* node) {
       // `x[y]` 保持忠实写法 (PLAN B1.1a): 以前由 shaping pass 预先构造的
       // 已缩放, 已转换的和, 改在这里构造 - 就在需要地址的时刻 - 并立即
       // 发射. new_add 为它定类型, 并完全按那个 pass 的做法施加元素大小
-      // 缩放, 因此指令与旧 `*(x+y)` 形式产生的一样. 它带降级标记, 所以
-      // 发射器自己的加法降级 (PLAN B2) 不会碰它.
+      // 缩放, 因此指令与旧 `*(x+y)` 形式产生的一样. 它带整形标记, 所以
+      // 发射器自己的加法整形 (PLAN B2) 不会碰它.
       LibcpNode* add = new_add(ctx, node->lhs, node->rhs, node->tok);
       gen_expr(ctx, add);
       return;
@@ -916,7 +916,7 @@ static void gen_expr(LibcpContext* ctx, LibcpNode* node) {
       // sema 记录在 `val` 中的结论 (PLAN A9.1): 大小, 对齐, 类型兼容性
       // 或寄存器类别 - 全是数值, 类型与它们过去折叠成的字面量相同, 所以
       // 上面的整数形式适用. VLA 的 sizeof 不会到这里: shaping pass 已把
-      // 它降级为读取大小变量的逗号表达式.
+      // 它整形为读取大小变量的逗号表达式.
       println("  mov $%ld, %%rax", (long)node->value.val);
       return;
     case ND_GENERIC:
@@ -947,7 +947,7 @@ static void gen_expr(LibcpContext* ctx, LibcpNode* node) {
     case ND_STRING:
       // 字面量的匿名全局对象 (PLAN A9.1: 节点保留自己的 kind): 在表达式
       // 上下文中是数组, 所以下面的 ND_VAR 处理取它的地址, 数组加载是
-      // 空操作 - 与降级后的 ND_VAR 发射的指令相同.
+      // 空操作 - 与 sema 改写出的 ND_VAR 发射的指令相同.
     case ND_VAR:
       gen_addr(ctx, node);
       load(node->ty);
@@ -1041,7 +1041,7 @@ static void gen_expr(LibcpContext* ctx, LibcpNode* node) {
         // 求值后所在的寄存器里 - rax, xmm0 或 x87 栈顶 - 不需要临时槽.
         // sema 只记录结论 (两个分支的公共类型), 不转换忠实的操作数, 所以
         // 每个分支在这里转换到该类型. 标签名沿用旧的 `tmp = a, tmp ? tmp : b`
-        // 降级所发射的名字.
+        // 整形所发射的名字.
         int c = count();
         gen_expr(ctx, node->ctrl.cond);
 
@@ -1712,7 +1712,7 @@ static void shape_chain(LibcpContext* ctx, LibcpNode** head) {
           // 记录保留; 已解析初始化器可能持有的那些残留节点种类靠这次
           // 遍历到达 (op=, 一次 inc/dec, 一个 VLA sizeof, 一个复合字面量,
           // 一个返回 struct 的调用 - 加法缩放已不在其中, 它在发射时
-          // 降级, PLAN B2).
+          // 整形, PLAN B2).
           shape_init_exprs(ctx, n->decl.init_resolved);
         pp = &(*pp)->next;
         continue;
@@ -1817,7 +1817,7 @@ static LibcpNode* scale_rhs(LibcpContext* ctx, LibcpType* ptr_ty, LibcpNode* rhs
 
 // 把加法节点标记为由下面的 lowering helper 构造. 它的操作数已经带着
 // 将要相加的字节偏移 (或 `ptr - ptr` 的除法要缩小成元素个数的字节差),
-// 所以发射器必须把它当作普通机器算术发射 - gen_expr 会自行降级忠实的
+// 所以发射器必须把它当作普通机器算术发射 - gen_expr 会自行整形忠实的
 // `+`/`-`, 若不标记就会再缩放一次 (PLAN B2).
 // 零成本点检 (不变量 4 no-reentry): gen_expr 只读加法与减法上的标记,
 // 别的 kind 被标记即是构建纪律破裂; 若被静默容忍, 标记就失去"已缩放"
@@ -1991,7 +1991,7 @@ static LibcpNode* create_lvar_init(LibcpContext* ctx,
 }
 
 // 对已解析初始化记录持有的每个表达式各整形一次. 展开构建的指定
-// 初始化器目标已是降级形态 - 再对它们跑一遍 pass 会对本 pass 刚
+// 初始化器目标已是整形形态 - 再对它们跑一遍 pass 会对本 pass 刚
 // 构建的节点重复执行表达式分支 (A4.1 的教训) - 但初始化器表达式
 // 是旧节点, 树中没有别处引用它们; 被多条记录共享的表达式 (范围
 // 指定初始化器) 会随每条记录各到达一次, 同一节点因此被多次整形.
@@ -2085,7 +2085,7 @@ static bool expand_decl(LibcpContext* ctx, LibcpNode* node) {
     // 赋值之前. 锚点来自树自己的 tok.
     lowered = lvar_init_comma(ctx, var, node->decl.init_resolved, node->decl.init_resolved->tok);
     // 初始化器表达式从未经过本 pass, 树中也没有别处引用它们;
-    // 大小链与指定初始化器目标已是降级形态, 不再触碰.
+    // 大小链与指定初始化器目标已是整形形态, 不再触碰.
     shape_init_exprs(ctx, node->decl.init_resolved);
   }
 
@@ -2149,7 +2149,7 @@ static LibcpNode* to_assign(LibcpContext* ctx, LibcpNode* node) {
   // (其指向的对象就是该对象); 其他每个成员 - 普通 `.` 访问, 或
   // 埋在展平匿名链更深处的箭头访问 - 取操作数的地址. 两种情形
   // 下临时变量都持有该对象, 所以 expr2/expr3 能在它上面指名
-  // 成员; 槽位与构建出的形状就是 pre-B 降级产生的那些.
+  // 成员; 槽位与构建出的形状就是 pre-B 整形产生的那些.
   if (node->lhs->kind == ND_MEMBER) {
     LibcpNode* operand = node->lhs->lhs;
     bool arrow         = node->lhs->access.arrow_tok;
@@ -2381,7 +2381,7 @@ static void shape_node(LibcpContext* ctx, LibcpNode* node) {
       }
       return;
     case ND_INCDEC: {
-      // 把 `++i`/`i--` 降级成复合赋值形态, 原地改写节点.
+      // 把 `++i`/`i--` 整形成复合赋值形态, 原地改写节点.
       shape_children(ctx, node);
       LibcpNode* operand = node->lhs;
       LibcpToken* tok    = node->tok;
@@ -2423,7 +2423,7 @@ static void shape_node(LibcpContext* ctx, LibcpNode* node) {
       shape_children(ctx, node);
       return;
     case ND_SIZEOF: {
-      // VLA 的 sizeof 是唯一结论为运行期值的情形: 把它降级为计算并
+      // VLA 的 sizeof 是唯一结论为运行期值的情形: 把它整形为计算并
       // 读取尺寸变量的逗号表达式. 其它 sizeof 都以 `val` 中已得出的
       // 结论到达, 且任何形式都不求值其操作数, 所以两种情况都没有需要
       // 继续整形的下层.
@@ -2432,7 +2432,7 @@ static void shape_node(LibcpContext* ctx, LibcpNode* node) {
         // 类型名操作数携带一个新造的类型, 而链马上要嵌入的维度表达式
         // 从未经过这个遍 - 没有语句树能抵达它们. 先整形它们, 从最内层
         // 开始, 即尺寸计算遍历的顺序. 声明的类型不动: 其维度位于该声明
-        // 自己的已降级链中, 下潜会在那里抵达它们 (声明标注恰好给这些
+        // 自己的已整形链中, 下潜会在那里抵达它们 (声明标注恰好给这些
         // 类型设置了 vla_size, 这就是两种情形的区别).
         if (!cg_type(ty)->vla_size)
           for (LibcpType* t = ty; t; t = t->base)

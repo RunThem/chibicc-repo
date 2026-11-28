@@ -2,7 +2,7 @@
 // <libcp/libcp.h>, 链接 libcp.a, 不包含内部伞头, 不链接 codegen.c,
 // 也不认识仓库布局. 它演示两件事:
 //
-//   1. 真实降级与发射: 对 int f(int *p) { return *(p + 1); } 走完
+//   1. 真实整形与发射: 对 int f(int *p) { return *(p + 1); } 走完
 //      tokenize / preprocess / parse / sema, 用公共类型信息把指针加法
 //      缩放到字节偏移, 按 sema 树发射 x86-64 汇编并写到 stdout.
 //   2. 诊断回调: 语法错误与语义错误各一次, 回调必须收到文件名, 消息

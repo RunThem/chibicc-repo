@@ -629,7 +629,7 @@ if (!o->is_function && o->is_definition && o->init_data) {
 - **诊断位置有限**. 宏内错误可能指向宏定义而不是调用点. `#line` 改显示名与行号, 但诊断文件名仍用物理路径.
 - **`globals` 链包含声明和匿名对象**. 不过滤 `is_definition` 会看到 `extern` 声明和 `__func__` 字符串.
 - **`globals` 顺序是创建顺序的逆序**. 不要依赖.
-- **`alloca` 不在 `globals` 里**. 它单独登记, 只用于 VLA 降级.
+- **`alloca` 不在 `globals` 里**. 它单独登记, 只用于 VLA 的整形.
 - **布局规则不是平台无关的**. `long double`, 位域, 对齐按 x86-64 System V 实现. 做跨平台分析要注意.
 - **常量求值有平台假设**. 整数宽度, `long double` 格式, 指针大小按 LP64.
 - **静态 inline 活跃性**. 只有未被引用的 static inline 函数可能保持 `is_live == false`; 其他函数都由 `finalize_globals` 标记为 live.

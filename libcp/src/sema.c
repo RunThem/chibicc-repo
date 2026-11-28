@@ -81,7 +81,7 @@ static LibcpMember* get_struct_member(LibcpType* ty, LibcpToken* tok);
 // return 语句转换为返回类型时都需要它. 与解析器旧的 current_fn 一样,
 // 它在 [GNU] 嵌套函数定义分析结束后仍然保留.
 
-// `alloca` 的声明, VLA 降级会调用它. 它是一个全局对象, 以便调用节点
+// `alloca` 的声明, VLA 的整形会调用它. 它是一个全局对象, 以便调用节点
 // 能引用它, 但永远不是定义, 因此 codegen 不会为它发射任何内容.
 
 // 只有 sema 才会产生的节点形态的构造函数: 已绑定名字 (解析器把名字
@@ -108,7 +108,7 @@ LibcpNode* libcp_node_long(LibcpContext* ctx, int64_t val, LibcpToken* tok) {
 }
 
 // 隐式转换唯一的构建点: sema 插入的每个转换 - 常规算术转换, 赋值,
-// return 或实参转换到目标类型, 降级后的自增恢复操作数类型所用的
+// return 或实参转换到目标类型, 整形后的自增恢复操作数类型所用的
 // 转换 - 都经过这里, 因此标记节点只需一次赋值. 源码写出的 cast 由
 // 解析器以 ND_CAST 节点到达, 其标记保持 false, 由 libcp_node_annotate_type
 // 解析而不是构建.
@@ -927,7 +927,7 @@ static void begin_function(LibcpContext* ctx, LibcpObj* fn, LibcpType* ty) {
 }
 
 static void declare_builtin_functions(LibcpContext* ctx) {
-  // 声明内建 alloca: 它是只有声明没有定义的对象, 供 VLA 降级调用.
+  // 声明内建 alloca: 它是只有声明没有定义的对象, 供 VLA 的整形调用.
   LibcpType* ty                 = libcp_func_type(ctx, libcp_type_pointer_to(ctx, libcp_ty_void));
   ty->params                    = libcp_copy_type(ctx, libcp_ty_int);
   builtin_alloca                = new_builtin_gvar(ctx, "alloca", ty);
@@ -2002,10 +2002,10 @@ static bool
 // 记录到节点上.
 //
 // 已导出, 且有意可重入: 构建节点的消费者调用它, 让节点按 sema 的规则
-// 定型, 而不是按这些规则的副本; sema 自己在降级中也这样调用. `node->ty`
-// 判断使它幂等, 因此每棵子树恰好被标注一次 - 这也是消费者不得对同一
-// 子树运行两次自己的整形的原因: 这道防线只阻止第二次 *标注*, 不阻止
-// 第二次 *降级* (不变量 4 no-reentry).
+// 定型, 而不是按这些规则的副本; sema 自己的构建函数与求值入口也这样
+// 调用. `node->ty` 判断使它幂等, 因此每棵子树恰好被标注一次 - 这也是
+// 消费者不得对同一子树运行两次自己的整形的原因: 这道防线只阻止第二次
+// *标注*, 不阻止第二次 *降级* (不变量 4 no-reentry).
 void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
   if (!node || node->ty)
     return;
@@ -2049,7 +2049,7 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_NUM: node->ty = libcp_ty_int; return;
     case ND_ADD:
     case ND_SUB: {
-      // 解析器给出的原始 `+`/`-`: 各项降级 (指针缩放, `num + ptr` 的
+      // 解析器给出的原始 `+`/`-`: 各项整形 (指针缩放, `num + ptr` 的
       // 规范化, ptr-ptr 的元素计数) 现在属于消费者 (PLAN A4.1). 留在这里
       // 的是操作数可接受性 - 接受性谓词 arith_operands_accepted, 裸
       // `+`/`-`, 复合赋值与常量求值器共用同一判定 - 与结果类型. 不插入
@@ -2144,7 +2144,7 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       node->ty = libcp_ty_int;
       return;
     case ND_FUNCALL:
-      // 降级忠实调用节点: 被调者检查, 实参转换与返回缓冲区.
+      // 标注忠实调用节点: 被调者检查, 实参转换与返回缓冲区.
       lower_funcall(ctx, node, node->tok);
       return;
     case ND_NOT:
@@ -2228,11 +2228,11 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
     }
     case ND_COND:
       if (node->ctrl.is_elvis) {
-        // GNU 的 `a ?: b` 在这里保持原形; 把它降级为
-        // `tmp = a, tmp ? tmp : b` 是消费者的 shaping pass (PLAN A9.1),
-        // 临时槽位也归它. 留在这里的是结论: 降级后条件表达式会有的
-        // 类型 - 操作数与 else 分支的公共类型, 任一方为 void 时则为
-        // void, 与降级形态的内层条件表达式得出的结论完全一致.
+        // GNU 的 `a ?: b` 在这里保持原形; 它的发射由消费者在发射点
+        // 就地处理 (PLAN A9.1; B1.1e 起测试值留在寄存器, 无临时槽).
+        // 留在这里的是结论: 条件表达式会有的类型 - 操作数与 else
+        // 分支的公共类型, 任一方为 void 时则为 void - 消费者按它
+        // 转换两个分支.
         LibcpType* ty = node->ctrl.cond->ty;
         if (ty->kind == TY_VOID || node->ctrl.els->ty->kind == TY_VOID)
           node->ty = libcp_ty_void;
@@ -2413,11 +2413,11 @@ static int64_t eval(LibcpContext* ctx, LibcpNode* node) {
 // 指针, n 是正数或负数. 后一种形式只作为全局变量的初始化表达式接受.
 //
 // 入口处的 libcp_node_annotate_type 在 switch 运行前为树定型 - 对预处理器来说,
-// 这是该表达式唯一会得到的标注. 它仍然会降级树的一部分: SUBSCRIPT
-// 以 DEREF 到达, STRING 以 VAR 到达, sizeof 以数字到达, elvis 以逗号
-// 形态到达, 因此下面的 switch 只会看到这些降级后的形态. 随着剩余降级
-// 离开标注 pass (A6.1 起), 入口调用保留 - 它仍为树定型 - 但 switch
-// 开始看到忠实 kind, 下面的分支会连同降级形态一起识别它们.
+// 这是该表达式唯一会得到的标注. 定型对节点种类的改写只有绑定: STRING
+// 以 VAR 到达 (物化形态保留自己的 kind), 其余节点以忠实 kind 到达,
+// 下面的 switch 直接识别它们: sizeof 读 val 结论, SUBSCRIPT 的地址由
+// eval_rval 处理, elvis 保持 ND_COND 并以非常量退出, DEREF 只在函数
+// 指示符时穿过读取.
 static int64_t eval2(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* label) {
   libcp_node_annotate_type(ctx, node);
 
@@ -2426,7 +2426,7 @@ static int64_t eval2(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* label) {
 
   switch (node->kind) {
     case ND_ADD: {
-      // 加法降级现在属于 codegen, 因此忠实形态未缩放就到达这里, 而本
+      // 加法的整形现在属于 codegen, 因此忠实形态未缩放就到达这里, 而本
       // 分支是唯一的缩放点: 指针侧是其自身类型带 base 的操作数 (操作数
       // 携带语义类型 - 没有转换 cast 需要穿透, 显式 cast 必须保持目标
       // 类型), 数值侧按元素大小缩放, `num + ptr` 按其书写的源码顺序
@@ -2446,7 +2446,7 @@ static int64_t eval2(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* label) {
         if (rt->base->kind == TY_VLA)
           libcp_error_tok(ctx, node->tok, "not a compile-time constant");
         // 指针侧带着调用者的 label 经过 eval2 且不缩放, 数值侧承载缩放 -
-        // 与规范化后降级形态相同的划分, 指针侧仍然先求值.
+        // 与规范化后整形形态相同的划分, 指针侧仍然先求值.
         return eval2(ctx, node->rhs, label) + eval2(ctx, node->lhs, label) * rt->base->size;
       }
       return eval2(ctx, node->lhs, label) + eval(ctx, node->rhs);
@@ -2495,8 +2495,9 @@ static int64_t eval2(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* label) {
     case ND_EQ: return eval(ctx, node->lhs) == eval(ctx, node->rhs);
     case ND_NE: return eval(ctx, node->lhs) != eval(ctx, node->rhs);
     case ND_GT:
-      // 忠实形态的 `>`: 降级会交换操作数并把它变成 `<`, 因此忠实比较
-      // 反方向进行, 符号性取自交换后会被移到左侧的那个操作数.
+      // 忠实形态的 `>`: 比较按交换操作数后的 `<` 进行 (发射器同样在
+      // 尾部换序), 因此忠实比较反方向进行, 符号性取自交换后移到左侧
+      // 的那个操作数.
       if (node->rhs->ty->is_unsigned)
         return (uint64_t)eval(ctx, node->rhs) < eval(ctx, node->lhs);
       return eval(ctx, node->rhs) < eval(ctx, node->lhs);
@@ -2513,8 +2514,8 @@ static int64_t eval2(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* label) {
         return (uint64_t)eval(ctx, node->lhs) <= eval(ctx, node->rhs);
       return eval(ctx, node->lhs) <= eval(ctx, node->rhs);
     case ND_COND:
-      // elvis 在这里永远不会变成逗号形态: 它的值经过降级存放操作数的
-      // 临时变量, 因此是运行时值, 不是常量.
+      // elvis 在这里永远不会变成逗号形态: 它的值是消费者发射的运行时
+      // 值 (测试值留在寄存器, B1.1e), 不是常量.
       if (node->ctrl.is_elvis)
         break;
       return eval(ctx, node->ctrl.cond) ? eval2(ctx, node->ctrl.then, label) :
@@ -2547,7 +2548,7 @@ static int64_t eval2(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* label) {
     case ND_LABEL_VAL: label->node = node; return 0;
     case ND_MEMBER:
       // `p->arr`, 指针操作数的数组成员: 成员地址是指针值加偏移, 并经过
-      // 降级成员 (内含 DEREF) 所过的同样两道检查. 普通 `.` 成员改为取
+      // 旧降级成员 (内含 DEREF) 所过的同样两道检查. 普通 `.` 成员改为取
       // 其操作数的地址.
       if (node->access.arrow_tok) {
         if (!label)
@@ -2628,7 +2629,7 @@ static int64_t eval_rval(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* labe
       return 0;
     case ND_SUBSCRIPT: {
       // `x[y]` 的地址: 基址加上按元素大小缩放的索引. VLA 元素大小是
-      // 运行时值; 不缩放的求和 (两侧都是数字) 镜像降级形态 `*(x+y)`
+      // 运行时值; 不缩放的求和 (两侧都是数字) 镜像旧降级形态 `*(x+y)`
       // 在该情形下的求值结果.
       LibcpType* base = node->lhs->ty->base;
       if (base && base->kind == TY_VLA)
@@ -2639,7 +2640,7 @@ static int64_t eval_rval(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* labe
     }
     case ND_MEMBER:
       // `p->x`: 操作数就是指针本身, 因此成员地址是指针值加偏移; `.`
-      // 成员改为取其操作数的地址. 这里不加检查, 与降级形态一致:
+      // 成员改为取其操作数的地址. 这里不加检查, 与旧降级形态一致:
       // 操作数自身的求值会产生应有的报错.
       if (node->access.arrow_tok)
         return eval2(ctx, node->lhs, label) + node->access.member->offset;
@@ -2676,7 +2677,7 @@ static bool is_const_expr(LibcpContext* ctx, LibcpNode* node) {
     case ND_LOGAND:
     case ND_LOGOR: return is_const_expr(ctx, node->lhs) && is_const_expr(ctx, node->rhs);
     case ND_COND:
-      // elvis 是运行时值: 降级先把操作数存入临时变量.
+      // elvis 是运行时值: 消费者发射它, 测试值留在寄存器 (B1.1e).
       if (node->ctrl.is_elvis)
         return false;
       if (!is_const_expr(ctx, node->ctrl.cond))
@@ -2708,8 +2709,8 @@ int64_t libcp_const_expr(LibcpContext* ctx, LibcpToken** rest, LibcpToken* tok) 
   return eval(ctx, node);
 }
 
-// 像 eval2 一样先标注 (见那里): 这个 switch 看到的形态是标注 pass 当前
-// 产生的形态, 随着降级离开标注 pass, 下面的忠实分支会接管.
+// 像 eval2 一样先标注 (见那里): 这个 switch 以忠实 kind 识别节点,
+// 泛型选择读标注记录的选中关联.
 static double eval_double(LibcpContext* ctx, LibcpNode* node) {
   libcp_node_annotate_type(ctx, node);
 
@@ -2755,7 +2756,7 @@ static double eval_double(LibcpContext* ctx, LibcpNode* node) {
 #define resolving_body (ctx->resolving_body)
 
 // 遍历忠实初始化器记录, 解析它携带的表达式 (值与指示符边界);
-// 该记录的解析与降级稍后针对声明类型进行.
+// 该记录到 LibcpInitTree 的解析稍后针对声明类型进行.
 static void resolve_init_record(LibcpContext* ctx, LibcpInitializer* rec) {
   if (!rec)
     return;
@@ -3026,7 +3027,7 @@ static void resolve_function(LibcpContext* ctx, LibcpNode* node) {
   locals         = save_locals;
 }
 
-// 对已解析的函数体运行标注 + 降级 pass 以及控制流遍历. 降级创建的临时
+// 对已解析的函数体运行标注 pass 以及控制流遍历. 标注 pass 创建的临时
 // 变量收集在一个新的变量链表上, 并拼接到 resolve pass 捕获的变量链表
 // 之前, 使函数的栈帧完整, 且不污染其他函数的链表.
 static void splice_locals(LibcpContext* ctx, LibcpObj* fn) {

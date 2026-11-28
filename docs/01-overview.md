@@ -40,7 +40,7 @@
 - 按稳定顺序枚举一个翻译单元读入的文件, 设置 `__BASE_FILE__`, 判断 token 是否来自合成文件 (`libcp_context_input_file_count` / `_at`, `libcp_context_set_base_file`, `libcp_token_is_synthetic`).
 - 按固定顺序枚举一个节点的结构子节点, 不需要复制库内 walker 的字段 switch (`libcp_node_child_count` / `_at`, 见 9.7.4).
 - include 搜索的单一 owner: 按来源 (`USER` / `AFTER` / `SYSTEM`) 注册路径, 解析 include 文件名并判定系统目录 (`libcp_context_add_include_path_with_origin`, `libcp_context_resolve_include`, `libcp_context_include_is_system`).
-- 树外消费者验收 (`test/outside/consumer.c` + `test/outside.sh`): 消费者只包含公共头并链接归档, 完成一次真实降级与 x86-64 发射, 并走通诊断回调; 脚本把公共头复制到临时目录, 只以该目录作 include path, 由 `make test` 与 `make test-stage2` 用默认或 stage2 归档各跑一遍 (决议 #14).
+- 树外消费者验收 (`test/outside/consumer.c` + `test/outside.sh`): 消费者只包含公共头并链接归档, 完成一次真实整形与 x86-64 发射, 并走通诊断回调; 脚本把公共头复制到临时目录, 只以该目录作 include path, 由 `make test` 与 `make test-stage2` 用默认或 stage2 归档各跑一遍 (决议 #14).
 - 驱动器 seam (`test/driver-seam.sh`): `main.c`, `codegen.c`, `driver.h` 与 `driver-util.h` 只包含公共头; Makefile 的 `DRIVER_CFLAGS` 只为它们提供公共 include, 自举构建同样如此. 仓库自带的参考消费者因此与树外消费者走同一个公共 seam.
 - 11 个公共头, 68 个公共函数(L5 起含 `libcp_cst_seed_typedef` 与 `libcp_node_source_range`; 0.2.0 起含 `libcp_node_family`; 后端支持面追加 17 个; 源坐标追加 4 个; 子节点枚举追加 2 个; include 搜索追加 3 个; dump 追加 2 个; 归属逻辑坐标追加 1 个). 公共符号一律 `libcp_` / `Libcp` 前缀.
 
@@ -82,7 +82,7 @@
 - `a[i]` 是 `ND_SUBSCRIPT`, 不重写成 `*(a + i)`.
 - `a > b` 是 `ND_GT`, 不交换操作数变成 `ND_LT`.
 - `x += 1` 是带 `op` 的 `ND_ASSIGN`, 不展开成读改写.
-- `while` 是 `ND_WHILE`, 不降级成 `ND_FOR`.
+- `while` 是 `ND_WHILE`, 不重写成 `ND_FOR`.
 - 隐式 cast 有 `is_implicit` 标记, 与源码写出的 cast 区分.
 - 初始化器保留为 `LibcpInitializer` 记录, 不拍平成赋值链.
 
@@ -162,7 +162,7 @@ CST 进一步把每个标点变成叶子, 保证叶子按序重建等于输入. 
 | 标注树 | 第 4 层处理后的树. 名字已绑定, 类型已计算, 结论已记录; 绑定点的节点种类与匿名成员链已被改写, 运算符与语句形态保留 |
 | provenance | 宏展开来源链. 每个展开产物 token 携带一层或多层展开记录 |
 | 物化 | 把语言规定存在的隐藏对象建出来, 如字符串的匿名全局 |
-| 降级 / 整形 | 为发射服务的形状改写. 只允许在 codegen |
+| 整形 | 为发射服务的形状改写. 只允许在 codegen |
 | 记录节点 | 解析器为声明产出的 `ND_DECL` / `ND_GVAR_DECL` / `ND_FUNCDEF` 等, 交 sema 消费 |
 | 文法 oracle | 解析器唯一需要的语义反馈: 标识符是不是 typedef 名, tag 指向哪个类型 |
 | 合成 token | 不是从源文件读出的 token, 如粘贴, 字符串化, 内建宏产物 |

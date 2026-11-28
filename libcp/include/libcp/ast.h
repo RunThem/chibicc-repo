@@ -97,7 +97,7 @@ typedef struct libcp_var_attr {
 // 忠实的初始化器记录 (parse.c): 初始化器按书写形式保存的语法形态 -
 // 花括号元素序列, 字符串字面量或单个表达式, designator 以未求值形式
 // 记录. sema 在给承载节点 (ND_DECL, 复合字面量) 定型时, 或在解析
-// 全局变量定义时, 解析 designator, 应用花括号省略, 并降级该记录.
+// 全局变量定义时, 解析 designator, 应用花括号省略, 并把它转换成 LibcpInitTree.
 enum {
   INIT_LIST,
   INIT_EXPR,
@@ -331,7 +331,7 @@ typedef enum {
   ND_VAR,               // 变量
   ND_VLA_PTR,           // 变长数组指示符
   ND_NUM,               // 整数
-  ND_STRING,            // 字符串字面量; sema 将其降级为匿名全局对象
+  ND_STRING,            // 字符串字面量; sema 将其物化为匿名全局对象
   ND_SIZEOF,            // "sizeof"; sema 将其折叠为值
   ND_ALIGNOF,           // "_Alignof"; sema 将其折叠为值
   ND_GENERIC,           // "_Generic"; sema 选择一个关联, 结果表达式记录在 generic_sel 中

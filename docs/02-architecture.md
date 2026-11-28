@@ -57,7 +57,7 @@
 
 每一层的"产物"不是抽象概念, 而是具体的内存结构: token 链, CST 树, AST 树, 标注树和全局对象链. 这些结构体在公共头里定义, 字段直接可读.
 
-`<libcp/backend.h>` 不在这五层里, 它是给库外后端使用的支持面: 节点构造 (`libcp_node_new` / `_binary` / `_unary` / `_num` / `_long` / `_arith` / `_var` / `_vla_ptr` / `_alloca` / `_cast`), 内建类型查询 (`LibcpBuiltinType` 与 `libcp_type_builtin`), 类型标注 (`libcp_node_annotate_type`), 指针类型构造 (`libcp_type_pointer_to`), 标签引用 (`libcp_label_ref_count` / `libcp_label_ref_at`), 唯一名 (`libcp_context_take_unique_name`) 与返回式诊断 (`libcp_diagnostic_report`). 支持面只公开"读取第 4 层标注树并降级"所需的最小构造能力, 不拥有层间的数据契约: 构造出的节点与类型归 context 所有, 内建类型是跨 context 共享的只读单例, 标注仍走 sema 的规则. 标签引用与唯一名读的是 sema 到后端的交接数据; 诊断报告与库内部的 error / warn 走同一条格式化与回调路径, 区别只在它返回而不 longjmp.
+`<libcp/backend.h>` 不在这五层里, 它是给库外后端使用的支持面: 节点构造 (`libcp_node_new` / `_binary` / `_unary` / `_num` / `_long` / `_arith` / `_var` / `_vla_ptr` / `_alloca` / `_cast`), 内建类型查询 (`LibcpBuiltinType` 与 `libcp_type_builtin`), 类型标注 (`libcp_node_annotate_type`), 指针类型构造 (`libcp_type_pointer_to`), 标签引用 (`libcp_label_ref_count` / `libcp_label_ref_at`), 唯一名 (`libcp_context_take_unique_name`) 与返回式诊断 (`libcp_diagnostic_report`). 支持面只公开"读取第 4 层标注树并整形"所需的最小构造能力, 不拥有层间的数据契约: 构造出的节点与类型归 context 所有, 内建类型是跨 context 共享的只读单例, 标注仍走 sema 的规则. 标签引用与唯一名读的是 sema 到后端的交接数据; 诊断报告与库内部的 error / warn 走同一条格式化与回调路径, 区别只在它返回而不 longjmp.
 
 驱动器 (`main.c`, `codegen.c`, `driver.h`, `driver-util.h`) 不是库的一部分, 它与树外消费者走同一个公共 seam: 只包含 `<libcp/libcp.h>`, 不包含内部伞头, 也不依赖任何 `libcp/src` 路径. 这条边界由构建标志与 `test/driver-seam.sh` 共同锁定, 见 2.10 与 10.8.
 
@@ -323,7 +323,7 @@ codegen(ctx, prog, out);
 
 依赖文本 (`-M` / `-MD` / `-MMD` / `-MF` / `-MT` / `-MQ` / `-MP`) 由驱动器生成, 不属于库. `-MMD` 省略 `SYSTEM` 与 `AFTER` 目录中的头文件, `USER` (`-I`) 目录中的头文件仍然列出; 分类只查公共的 `libcp_context_include_is_system`, 驱动器不保存系统目录快照.
 
-树外消费者 `test/outside/consumer.c` 不是参考消费者的一部分: 它是公共 seam 的验收闸门, 只包含公共头并链接 `libcp.a`, 完成一次真实降级与 x86-64 发射, 并走通诊断回调. 它不进入 `all`, 不安装, 不链接 `codegen.c`; `test/outside.sh` 把公共头复制到临时目录作为唯一 include path, 由 `make test` 与 `make test-stage2` 用默认或 stage2 归档各跑一遍, 并与 `test/public-api.sh` 共用 `test/public-api.deny`. 见 10.8 与 10.9.
+树外消费者 `test/outside/consumer.c` 不是参考消费者的一部分: 它是公共 seam 的验收闸门, 只包含公共头并链接 `libcp.a`, 完成一次真实整形与 x86-64 发射, 并走通诊断回调. 它不进入 `all`, 不安装, 不链接 `codegen.c`; `test/outside.sh` 把公共头复制到临时目录作为唯一 include path, 由 `make test` 与 `make test-stage2` 用默认或 stage2 归档各跑一遍, 并与 `test/public-api.sh` 共用 `test/public-api.deny`. 见 10.8 与 10.9.
 
 ## 2.10 目录与文件地图
 

@@ -1067,7 +1067,7 @@ LibcpNode *libcp_node_cast(LibcpContext *ctx, LibcpNode *expr, LibcpType *ty);
 
 - 节点分配自当前 context 的 per-TU 登记链, 归 context 所有; 不提供逐对象 free, reset / free 时一起归还.
 - `libcp_node_new` 只填 kind 与 tok, 其余字段为零.
-- `libcp_node_num` / `_long` / `_unary` / `_binary` 产生降级过程使用的忠实形态; `_long` 的节点创建时即带 `long` 类型.
+- `libcp_node_num` / `_long` / `_unary` / `_binary` 产生整形过程使用的忠实形态; `_long` 的节点创建时即带 `long` 类型.
 - `libcp_node_arith` 先标注两个操作数, 再施加常规算术转换, 返回节点的 `ty` 就是结果类型.
 - `libcp_node_var` / `_vla_ptr` 携带已绑定的 `LibcpObj`; `libcp_node_alloca` 构造内建 `alloca` 的调用节点, 因此要求当前 context 至少跑过一次 `libcp_sema` (内建声明在那里安装).
 - `libcp_node_cast` 构造 sema 风格的隐式转换: `value.is_implicit` 为 true, `ty` 是目标类型的浅拷贝, 其 `origin` 指向传入的 `ty`.

@@ -123,7 +123,7 @@ void codegen(LibcpContext *ctx, LibcpObj *prog, FILE *out) {
 ### 8.5.3 整形遍不做什么
 
 - 普通 `ND_ADD` / `ND_SUB` 与 `ND_SUBSCRIPT` 不在这里缩放. 发射器的 `new_add` / `new_sub` 在发射点缩放普通算术, `gen_addr` 在算 `p[i]` 地址时就地缩放.
-- `op=` 与 `++` / `--` 的指针操作数在整形遍经 `new_add` / `new_sub` 缩放; 发射器对这些已降级的节点不再重复缩放.
+- `op=` 与 `++` / `--` 的指针操作数在整形遍经 `new_add` / `new_sub` 缩放; 发射器对这些已整形的节点不再重复缩放.
 - 不交换 `>` / `>=`. 发射器处理.
 - 不把 `while` 改成 `for`. 发射器按 `ND_WHILE` 发射.
 - 不展开普通声明初始化链. 发射器在 `gen_stmt(ND_DECL)` 就地摊开.
@@ -187,7 +187,7 @@ void codegen(LibcpContext *ctx, LibcpObj *prog, FILE *out) {
 - `new_add`: 给操作数定型; 数值相加直接建节点; 把 `num + ptr` 规范化为 `ptr + num`; 对 `ptr + num` 按元素大小缩放.
 - `new_sub`: 给操作数定型; 数值相减直接建节点; 处理 `ptr - num` 与指向 VLA 的指针; `ptr - ptr` 先取字节差, 再除以元素大小.
 
-两者都把产物记在私有 `CgNode.is_lowered`. invalid operands 检查不在这里: 操作数可接受性由第 4 层统一判定, 第 5 层可假定操作数已过检查 (`docs/02-architecture.md` 2.4.5), 两个工厂只做定类型与缩放整形. 发射器只降级没有标记的节点, 也就是第 3/4 层留下的忠实节点.
+两者都把产物记在私有 `CgNode.is_lowered`. invalid operands 检查不在这里: 操作数可接受性由第 4 层统一判定, 第 5 层可假定操作数已过检查 (`docs/02-architecture.md` 2.4.5), 两个工厂只做定类型与缩放整形. 发射器只整形没有标记的节点, 也就是第 3/4 层留下的忠实节点.
 
 ### 8.6.3 发射点就地处理
 

@@ -227,9 +227,9 @@ SNIP
 wantline b12b_decl_init '^  rep stosb$'
 want b12b_decl_init rep mov
 
-# ---- B2 加法的缩放: 忠实 `+`/`-` 在发射点降级 -------------------------------
-# 降级由 new_add/new_sub 现做(元素大小缩放 = imul, 规范化 = 交换操作数),
-# 指令序列与旧的整形遍就地改写逐字节相同; 节点带 is_lowered 标记的降级形态
+# ---- B2 加法的缩放: 忠实 `+`/`-` 在发射点整形 -------------------------------
+# 整形由 new_add/new_sub 现做(元素大小缩放 = imul, 规范化 = 交换操作数),
+# 指令序列与旧的整形遍就地改写逐字节相同; 节点带 is_lowered 标记的已整形形态
 # (下标, 复合赋值, 指示符)不得被二次缩放 - 十段落点各锁一处.
 # 指针 + 整数: 缩放(imul)在加(add)之前; 不出现辅助调用.
 snippet b2_add_scale <<'SNIP'
@@ -265,7 +265,7 @@ SNIP
 want b2_int_add movsxd add
 absent b2_int_add 'imul'
 
-# 混合宽度的 +: 发射点降级仍走 new_arith 的常规算术转换(int 提升到 long).
+# 混合宽度的 +: 发射点整形仍走 new_arith 的常规算术转换(int 提升到 long).
 snippet b2_mixed_conv <<'SNIP'
 long f(int a, long b) { return a + b; }
 SNIP

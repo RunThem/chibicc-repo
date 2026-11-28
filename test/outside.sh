@@ -1,6 +1,6 @@
 #!/bin/sh
 # 树外消费者验收 (issue #27, 决议 #14): 一个只包含公共头与归档的消费者
-# 完成一次真实降级与 x86-64 发射, 并走通诊断回调. 脚本把公共头复制到
+# 完成一次真实整形与 x86-64 发射, 并走通诊断回调. 脚本把公共头复制到
 # 临时目录, 只以该目录作 include path; 消费者用 -std=c11 -Wall -Wextra
 # 编译并链接归档. LIBCP_LIB 选择归档: 默认 libcp.a, test-stage2 用
 # stage2/libcp.a.
@@ -63,7 +63,7 @@ if [ -n "$bad" ]; then
   exit 1
 fi
 
-# 输入: 一条真实降级路径, 两个错误输入 (语法错误在 parse 阶段, 语义
+# 输入: 一条真实整形路径, 两个错误输入 (语法错误在 parse 阶段, 语义
 # 错误在 sema 阶段).
 printf 'int f(int *p) { return *(p + 1); }\n' > "$tmp/good.c"
 printf 'int f(void) { return 1 }\n' > "$tmp/bad-syntax.c"
@@ -74,7 +74,7 @@ printf 'int f(void) { return missing; }\n' > "$tmp/bad-semantic.c"
 "$tmp/consumer" "$tmp/good.c" "$tmp/bad-syntax.c" "$tmp/bad-semantic.c" \
   > "$tmp/out.s"
 
-# 降级发射: 偏移来自公共类型信息 (1 * sizeof(int) = 4), 返回走 %eax.
+# 整形发射: 偏移来自公共类型信息 (1 * sizeof(int) = 4), 返回走 %eax.
 if ! grep -qx '  mov 4(%rdi), %eax' "$tmp/out.s" ||
   ! grep -qx '  ret' "$tmp/out.s"; then
   echo "outside: unexpected assembly:" >&2

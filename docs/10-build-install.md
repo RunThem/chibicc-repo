@@ -226,7 +226,7 @@ make test-stage2
 | `test/coord.sh` | 归属逻辑坐标查询的直接契约: 六类 token 逐类断言 (由 `make test`, `test-stage2` 与 `check-library` 调用) |
 | `test/allocator.sh` | 用替换分配器重编库, 活块归零 |
 | `test/self-test.sh` | 库内自测: hashmap / per-TU 分配 / sema 状态重置 |
-| `test/outside.sh` | 树外消费者: 只用临时公共头目录与归档, 完成一次降级与 x86-64 发射并走通诊断回调; 默认与 stage2 归档各跑一遍 |
+| `test/outside.sh` | 树外消费者: 只用临时公共头目录与归档, 完成一次整形与 x86-64 发射并走通诊断回调; 默认与 stage2 归档各跑一遍 |
 | `test/context-audit.sh` | 隐式 context 审计 (`--strict`, 由 `make test` 调用) |
 | `test/docs-links.sh` | 本地 markdown 链接与 AGENTS 章节引用 (由 `make test` 调用) |
 | `test/docs-facts.sh` | 当前矩阵文档的机械事实: 诊断 / AST / dump 计数, 公共头数量与版本, 安装布局, D7 数量 (文档专用, 由 `make test` 调用, 不进 `test-stage2`) |
