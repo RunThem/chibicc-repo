@@ -21,6 +21,8 @@ jobs:
         run: make -j"$(nproc)" test-all
       - name: Library surface gates
         run: make check-library
+      - name: Context audit
+        run: make check-context
       - name: Benchmark tool build
         run: make bench-tool
 
