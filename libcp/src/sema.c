@@ -946,11 +946,12 @@ LibcpNode* libcp_node_alloca(LibcpContext* ctx, LibcpNode* sz) {
   return node;
 }
 
-// 用降级已经定好的操作数构建二元算术节点: 施加常规算术转换后节点
-// 返回时已完全定型, libcp_node_annotate_type 对它无事可做. 正是这一点让
-// new_add/new_sub 完备 - 树中的每个 `+`/`-`, 无论来自解析器还是 sema
-// 从复合赋值或下标重建, 都恰好被缩放和转换一次, 节点也不需要标志
-// 说明自己属于哪一种.
+// 用已定型的操作数构建二元算术节点: 施加常规算术转换后节点返回时已
+// 完全定型, libcp_node_annotate_type 对它无事可做. 操作数已过接受性
+// 检查 - 裸 `+`/`-`, 下标, 复合赋值与自增自减在 sema 期经接受性谓词
+// 判定, 消费者的缩放 helpers 只把已接受的操作数送进来 - 本函数因此不做检查.
+// 忠实树里的 `+`/`-` 与消费者重建的节点靠 is_lowered 标记区分: 后者带着
+// 应有的字节偏移, 发射时按普通机器算术处理, 不会被缩放第二次.
 //
 // 已导出: 消费者由此获得已定型的二元节点, 以及 sema 的转换决策,
 // 无需重新实现其中任何一项.
@@ -1965,6 +1966,37 @@ static void
     libcp_error_tok(ctx, lhs->tok, "not an lvalue");
 }
 
+// 与指针配对的算术操作数必须是整数, 且指针必须指向对象类型 (C11 6.5.6):
+// 函数指针不得参与算术, 函数指示符 (TY_FUNC, 无 base) 落在两侧皆非数值的
+// 组合里一并被拒. void* 与数组按 GNU 习惯照旧接受 (缩放大小 1 / 元素大小).
+static bool ptr_arith_accepted(LibcpType* pt, LibcpType* ot) {
+  return pt->base && pt->base->kind != TY_FUNC && libcp_is_integer(ot);
+}
+
+// 指针加减的操作数可接受性 (GLOSSARY: 接受性检查): 判定一对已定型操作数在
+// 给定加减运算下能否接受. 加减形态的判定汇到这里, 五处消费 - 裸 `+`/`-`
+// 与下标的标注 (下标按 `*(x+y)` 的等价性以 ND_ADD 接入, #54), 复合赋值
+// `+=`/`-=` 与自增自减的 sema 期检查, 常量求值器的镜像. 语义按 C11 6.5.6
+// 收紧 (#53, ADR 0003): 数值对任意;
+// 一侧是指向对象类型的指针时, 另一侧必须是整数 (flonum 与 struct 拒绝,
+// void* 与整数的 GNU 扩展保持合法, VLA 指针同规); `ptr - ptr` 接受, 差值
+// 本身就是元素计数. 它只回答"能不能算", 结果类型, 缩放与读改写整形都
+// 留在各自的家.
+static bool
+    arith_operands_accepted(LibcpContext* ctx, LibcpNodeKind kind, LibcpType* lt, LibcpType* rt) {
+  if (libcp_is_numeric(lt) && libcp_is_numeric(rt))
+    return true;
+
+  // `ptr + int` / `int + ptr` / `ptr - int`: 指针侧须指向对象类型. 减法
+  // 不接受镜像的 `int - ptr`, 因此交换形态只对加法开放.
+  if (ptr_arith_accepted(lt, rt) || (kind == ND_ADD && ptr_arith_accepted(rt, lt)))
+    return true;
+
+  // `ptr - ptr`: 接受 (函数指针在两侧皆被上一个分支拒绝).
+  return kind == ND_SUB && lt->base && rt->base && lt->base->kind != TY_FUNC &&
+         rt->base->kind != TY_FUNC;
+}
+
 // 标注 pass: 为节点及其拥有的每棵子树定型, 插入标准要求的隐式转换,
 // 运行需要已定型树的检查, 物化语言规定存在的对象, 并把编译期结论
 // 记录到节点上.
@@ -2019,8 +2051,9 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_SUB: {
       // 解析器给出的原始 `+`/`-`: 各项降级 (指针缩放, `num + ptr` 的
       // 规范化, ptr-ptr 的元素计数) 现在属于消费者 (PLAN A4.1). 留在这里
-      // 的是操作数可接受性 - new_add/new_sub 重建时检查的分支 - 与结果
-      // 类型. 不插入转换 cast: 重建的 libcp_node_arith 会执行它一贯执行的
+      // 的是操作数可接受性 - 接受性谓词 arith_operands_accepted, 裸
+      // `+`/`-`, 复合赋值与常量求值器共用同一判定 - 与结果类型. 不插入
+      // 转换 cast: 重建的 libcp_node_arith 会执行它一贯执行的
       // usual_arith_conv, 重复执行会堆叠 cast 节点.
       LibcpType* lt = node->lhs->ty;
       LibcpType* rt = node->rhs->ty;
@@ -2034,19 +2067,13 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       if (rt->base)
         resolve_type(ctx, rt->base);
 
-      if (node->kind == ND_ADD) {
-        if (lt->base && rt->base)
-          libcp_error_tok(ctx, node->tok, "invalid operands");
-      } else {
-        if (lt->base && rt->base) {
-          // 差值本身就是元素计数, 因此类型为 long; 把它缩小的除法
-          // 构建在其上.
-          node->ty = libcp_ty_long;
-          return;
-        }
-        if (!((libcp_is_numeric(lt) && libcp_is_numeric(rt)) ||
-              (lt->base && (lt->base->kind == TY_VLA || libcp_is_integer(rt)))))
-          libcp_error_tok(ctx, node->tok, "invalid operands");
+      if (!arith_operands_accepted(ctx, node->kind, lt, rt))
+        libcp_error_tok(ctx, node->tok, "invalid operands");
+      if (node->kind == ND_SUB && lt->base && rt->base) {
+        // 差值本身就是元素计数, 因此类型为 long; 把它缩小的除法
+        // 构建在其上.
+        node->ty = libcp_ty_long;
+        return;
       }
       node->ty = libcp_get_common_type(ctx, lt, rt);
       return;
@@ -2069,10 +2096,16 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_ASSIGN:
       check_lvalue(ctx, node->lhs, node->tok, node->assign.op ? LV_COMPOUND : LV_PLAIN);
       if (node->assign.op) {
-        // 复合赋值保持解析器记录的样子: 读改写重写属于消费者的 shaping
+        // 复合赋值保持解析器记录的样子: 读改写重写属于消费者的整形
         // pass (PLAN A5.1). 左值性由上面的通用检查锁定; 该重写产生的
-        // 每种形态都取左操作数的类型, 因此标注在这里记录它, 操作数检查
-        // 随重写后的树一起留在那里.
+        // 每种形态都取左操作数的类型, 因此标注在这里记录它. `+=`/`-=` 的
+        // 操作数可接受性在这里与裸 `+`/`-` 同判 (接受性谓词): 非法
+        // 组合在 sema 期报出, 锚点是复合赋值运算符 token, 文案与锚点与
+        // 旧后端分支一字不差; 消费者由此可假定重写后的操作数已过接受性
+        // 检查 (docs/02-architecture.md 2.4.5).
+        if ((node->assign.op == ND_ADD || node->assign.op == ND_SUB) &&
+            !arith_operands_accepted(ctx, node->assign.op, node->lhs->ty, node->rhs->ty))
+          libcp_error_tok(ctx, node->tok, "invalid operands");
         node->ty = node->lhs->ty;
         return;
       }
@@ -2081,10 +2114,17 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       node->ty = node->lhs->ty;
       return;
     case ND_INCDEC:
-      // 保持解析器记录的样子; 复合赋值重写属于消费者的 shaping pass
-      // (PLAN A5.1). 左值性由上面的通用检查锁定. 前置与后置形态都携带
-      // 操作数的类型 - 后置形态转回该类型的 cast 在那里构建.
+      // 保持解析器记录的样子; 复合赋值重写属于消费者的整形 pass (PLAN A5.1).
+      // 左值性由上面的通用检查锁定. 前置与后置形态都携带操作数的类型 - 后置
+      // 形态转回该类型的 cast 在那里构建. ++/-- 的读改写等价于与整数 1 的
+      // 加减, 操作数可接受性在这里与裸 `+`/`-` 同判 (接受性谓词): struct
+      // 与函数指针一类在 sema 期报出, 锚点即 ++/-- 运算符 token.
       check_lvalue(ctx, node->lhs, node->tok, LV_COMPOUND);
+      if (!arith_operands_accepted(ctx,
+                                   node->incdec.addend > 0 ? ND_ADD : ND_SUB,
+                                   node->lhs->ty,
+                                   libcp_ty_int))
+        libcp_error_tok(ctx, node->tok, "invalid operands");
       node->ty = node->lhs->ty;
       return;
     case ND_GT:
@@ -2227,16 +2267,14 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       return;
     }
     case ND_SUBSCRIPT: {
-      // `x[y]` 保持自身, 以指向类型为结论. 操作数对的接受条件与降级
-      // 还在这里时 new_add 的条件完全一致 - 两侧都是数值, 或一侧带 base
-      // 而另一侧不带 - 随后指向类型通过解引用所做的检查. 带缩放的
-      // `*(x+y)` 重写属于 codegen (A3.1).
+      // `x[y]` 保持自身, 以指向类型为结论. 下标是 `*(x + y)`, 操作数对
+      // 按加法走接受性谓词, 与裸 `+`/`-` 同规 (#54): 指针侧须为
+      // 指向对象类型的指针, 配对操作数须为整数. 指向类型随后的解引用 /
+      // void 检查留在原位. 带缩放的 `*(x+y)` 重写属于 codegen (A3.1).
       LibcpType* lt = node->lhs->ty;
       LibcpType* rt = node->rhs->ty;
 
-      if (!(libcp_is_numeric(lt) && libcp_is_numeric(rt)) && !lt->base && !rt->base)
-        libcp_error_tok(ctx, node->tok, "invalid operands");
-      if (lt->base && rt->base)
+      if (!arith_operands_accepted(ctx, ND_ADD, lt, rt))
         libcp_error_tok(ctx, node->tok, "invalid operands");
 
       LibcpType* base = lt->base ? lt->base : rt->base;
@@ -2393,10 +2431,11 @@ static int64_t eval2(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* label) {
       // 携带语义类型 - 没有转换 cast 需要穿透, 显式 cast 必须保持目标
       // 类型), 数值侧按元素大小缩放, `num + ptr` 按其书写的源码顺序
       // 接受. VLA 元素大小是运行时值, 不是常量. `ptr + ptr` 会在求值器
-      // 运行前被标注 pass 拒绝; 这里的镜像检查保证同一结论.
+      // 运行前被标注 pass 拒绝; 这里的镜像检查与标注走同一接受性谓词,
+      // 保证同一结论.
       LibcpType* lt = node->lhs->ty;
       LibcpType* rt = node->rhs->ty;
-      if (lt->base && rt->base)
+      if (!arith_operands_accepted(ctx, ND_ADD, lt, rt))
         libcp_error_tok(ctx, node->tok, "invalid operands");
       if (lt->base && !rt->base) {
         if (lt->base->kind == TY_VLA)
@@ -2413,11 +2452,12 @@ static int64_t eval2(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* label) {
       return eval2(ctx, node->lhs, label) + eval(ctx, node->rhs);
     }
     case ND_SUB: {
-      // `ptr - num` 同理: 缩放现在属于本分支. `num - ptr` 非法, 在上游
-      // 被拒绝. 对 `ptr - ptr`, 降级形态是 `DIV(SUB(...), size)` - 另一种
-      // kind - 因此本分支只处理忠实减法, 并且把两侧都当普通数字询问
-      // (label == NULL), 与降级 DIV 所问的完全一致: 两个地址之差不是
-      // 常量表达式.
+      // `ptr - num` 同理: 缩放现在属于本分支. 操作数可接受性走与标注
+      // pass 同一接受性谓词 (`num - ptr` 一类在上游就被拒绝, 镜像
+      // 保证同一结论). 对 `ptr - ptr`, 整形产物是 `DIV(SUB(...), size)` -
+      // 另一种 kind - 因此本分支只处理忠实减法, 并且把两侧都当普通数字
+      // 询问 (label == NULL), 与整形后的 DIV 所问的完全一致: 两个地址之差
+      // 不是常量表达式.
       LibcpType* lt = node->lhs->ty;
       LibcpType* rt = node->rhs->ty;
       if (lt->base && rt->base) {
@@ -2425,7 +2465,7 @@ static int64_t eval2(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* label) {
         int64_t rhs = eval2(ctx, node->rhs, NULL);
         return (lhs - rhs) / lt->base->size;
       }
-      if (rt->base && !lt->base)
+      if (!arith_operands_accepted(ctx, ND_SUB, lt, rt))
         libcp_error_tok(ctx, node->tok, "invalid operands");
       if (lt->base) {
         if (lt->base->kind == TY_VLA)
