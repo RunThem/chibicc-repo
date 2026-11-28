@@ -22,6 +22,50 @@ typedef enum {
   FILE_DSO,
 } FileType;
 
+// 只读通道的通道编号. 顺序值, 用作 channel_requested[] 的下标.
+typedef enum {
+  CHANNEL_DUMP_TOKENS,
+  CHANNEL_RECONSTRUCT,
+  CHANNEL_DUMP_CST,
+  CHANNEL_RECONSTRUCT_CST,
+  CHANNEL_VERIFY_CST,
+  CHANNEL_DUMP_EXPANSIONS,
+  CHANNEL_VERIFY_EXPANSIONS,
+  CHANNEL_DUMP_AST,
+  CHANNEL_COUNT,
+} ChannelKind;
+
+// 停止层按 "在哪里停" 把只读通道分三组: STOP_RAW 覆盖读预处理前原始
+// 流的五个通道 (-dump-tokens, -reconstruct 与三个 CST 通道), 它们的
+// 产物 (token 流与 CST) 都取自 tokenize 的直接输出. docs/02-architecture.md
+// 2.9 的通道表按 "读哪个产物" 把这五个通道分在第 1 与第 2 层, 是同一批
+// 选项的另一种视角: 停止层回答 "cc1 在哪里早退", docs 表格回答 "通道读
+// 哪个中间表示", 两种分组不互相否定.
+typedef enum {
+  STOP_NONE,        // 未请求任何只读通道.
+  STOP_RAW,         // 基文件预处理前的原始流.
+  STOP_PROVENANCE,  // 预处理后的展开流.
+  STOP_AST,         // sema 之前的忠实 AST.
+} StopLayer;
+
+// 只读通道表: 只读通道路由的单一事实来源. 每行把一个选项名登记到通道
+// 与停止层; 加新通道只写表一行, 再在对应停止层内写一次发射, 漏写路由
+// 在结构上不可能.
+static const struct {
+  const char* option;
+  ChannelKind channel;
+  StopLayer layer;
+} channel_table[] = {
+    {"-dump-tokens",       CHANNEL_DUMP_TOKENS,       STOP_RAW       },
+    {"-reconstruct",       CHANNEL_RECONSTRUCT,       STOP_RAW       },
+    {"-dump-cst",          CHANNEL_DUMP_CST,          STOP_RAW       },
+    {"-reconstruct-cst",   CHANNEL_RECONSTRUCT_CST,   STOP_RAW       },
+    {"-verify-cst",        CHANNEL_VERIFY_CST,        STOP_RAW       },
+    {"-dump-expansions",   CHANNEL_DUMP_EXPANSIONS,   STOP_PROVENANCE},
+    {"-verify-expansions", CHANNEL_VERIFY_EXPANSIONS, STOP_PROVENANCE},
+    {"-dump-ast",          CHANNEL_DUMP_AST,          STOP_AST       },
+};
+
 bool opt_fcommon = true;
 bool opt_fpic;
 
@@ -37,14 +81,10 @@ static bool opt_S;
 static bool opt_c;
 static bool opt_cc1;
 static bool opt_hash_hash_hash;
-static bool opt_dump_tokens;
-static bool opt_reconstruct;
-static bool opt_dump_cst;
-static bool opt_reconstruct_cst;
-static bool opt_verify_cst;
-static bool opt_dump_expansions;
-static bool opt_verify_expansions;
-static bool opt_dump_ast;
+// 只读通道路由状态: 表扫描按下标登记各通道的请求, 单独一个变量记录已
+// 请求停止层.
+static bool channel_requested[CHANNEL_COUNT];
+static StopLayer opt_stop_layer;
 static bool opt_static;
 static bool opt_shared;
 static char* opt_MF;
@@ -233,6 +273,22 @@ static FileType parse_opt_x(char* s) {
   driver_error(ctx, NULL, "<command line>: unknown argument for -x: %s", s);
 }
 
+// 只读通道表扫描: 命中表行时登记通道请求与已请求停止层并返回 true,
+// 未命中返回 false, 交给通用 if 链. 跨层组合保持今天的行为: cc1() 按
+// 停止层从早到晚分派, 先到的层赢, 因此停止层取更早的层, 与命令行上的
+// 出现顺序无关; 同层组合共享该层的一次前端工作, 不冲突.
+static bool register_channel(char* arg) {
+  for (int i = 0; i < (int)(sizeof(channel_table) / sizeof(*channel_table)); i++) {
+    if (strcmp(arg, channel_table[i].option))
+      continue;
+    channel_requested[channel_table[i].channel] = true;
+    if (opt_stop_layer == STOP_NONE || channel_table[i].layer < opt_stop_layer)
+      opt_stop_layer = channel_table[i].layer;
+    return true;
+  }
+  return false;
+}
+
 static char* quote_makefile(char* s) {
   char* buf = calloc(1, strlen(s) * 2 + 1);
 
@@ -272,6 +328,11 @@ static void parse_args(int argc, char** argv) {
         usage(1);
 
   for (int i = 1; i < argc; i++) {
+    // 通道表扫描在通用 if 链之前: 只读通道选项由表登记, 不再各占
+    // 一个 if 块.
+    if (register_channel(argv[i]))
+      continue;
+
     if (!strcmp(argv[i], "-###")) {
       opt_hash_hash_hash = true;
       continue;
@@ -319,46 +380,6 @@ static void parse_args(int argc, char** argv) {
 
     if (!strcmp(argv[i], "-P")) {
       opt_P = true;
-      continue;
-    }
-
-    if (!strcmp(argv[i], "-dump-tokens")) {
-      opt_dump_tokens = true;
-      continue;
-    }
-
-    if (!strcmp(argv[i], "-reconstruct")) {
-      opt_reconstruct = true;
-      continue;
-    }
-
-    if (!strcmp(argv[i], "-dump-cst")) {
-      opt_dump_cst = true;
-      continue;
-    }
-
-    if (!strcmp(argv[i], "-reconstruct-cst")) {
-      opt_reconstruct_cst = true;
-      continue;
-    }
-
-    if (!strcmp(argv[i], "-verify-cst")) {
-      opt_verify_cst = true;
-      continue;
-    }
-
-    if (!strcmp(argv[i], "-dump-expansions")) {
-      opt_dump_expansions = true;
-      continue;
-    }
-
-    if (!strcmp(argv[i], "-verify-expansions")) {
-      opt_verify_expansions = true;
-      continue;
-    }
-
-    if (!strcmp(argv[i], "-dump-ast")) {
-      opt_dump_ast = true;
       continue;
     }
 
@@ -739,26 +760,30 @@ static LibcpToken* append_tokens(LibcpToken* tok1, LibcpToken* tok2) {
 }
 
 static int cc1(void) {
-  // -dump-tokens, -reconstruct 和 CST 通道都作用于基文件的原始流:
-  // trivia 契约以及建在它上面的 CST 都作用于 tokenize 的直接输出,
-  // 即预处理之前的内容.
-  if (opt_dump_tokens || opt_reconstruct || opt_dump_cst || opt_reconstruct_cst || opt_verify_cst) {
+  // 只读通道按已请求停止层分派: 分派只回答 "在哪里停", 层内保留手写
+  // if 发射, 因为各通道调用的库入口不同, verify 通道还有返回值短路.
+  // 未请求任何通道 (STOP_NONE) 时落到正常编译路径.
+  if (opt_stop_layer == STOP_RAW) {
+    // raw 层读基文件的原始流: trivia 契约以及建在它上面的 CST 都作用
+    // 于 tokenize 的直接输出, 即预处理之前的内容, 因此在 -include 处理
+    // 之前早退.
     LibcpToken* tok = libcp_tokenize_file(ctx, base_file);
     if (!tok)
       return 1;
-    if (opt_dump_tokens)
+    if (channel_requested[CHANNEL_DUMP_TOKENS])
       libcp_token_dump(ctx, tok, open_file(opt_o ? opt_o : "-"));
-    if (opt_reconstruct)
+    if (channel_requested[CHANNEL_RECONSTRUCT])
       libcp_reconstruct(ctx, tok, open_file(opt_o ? opt_o : "-"));
-    if (opt_dump_cst || opt_reconstruct_cst || opt_verify_cst) {
+    if (channel_requested[CHANNEL_DUMP_CST] || channel_requested[CHANNEL_RECONSTRUCT_CST] ||
+        channel_requested[CHANNEL_VERIFY_CST]) {
       LibcpCstNode* root = libcp_cst_parse(ctx, tok);
       if (!root)
         return 1;
-      if (opt_dump_cst)
+      if (channel_requested[CHANNEL_DUMP_CST])
         libcp_cst_dump(ctx, root, open_file(opt_o ? opt_o : "-"));
-      if (opt_reconstruct_cst)
+      if (channel_requested[CHANNEL_RECONSTRUCT_CST])
         libcp_cst_reconstruct(ctx, root, open_file(opt_o ? opt_o : "-"));
-      if (opt_verify_cst && !libcp_cst_verify(ctx, root, tok))
+      if (channel_requested[CHANNEL_VERIFY_CST] && !libcp_cst_verify(ctx, root, tok))
         return 1;
     }
     return 0;
@@ -791,12 +816,12 @@ static int cc1(void) {
   if (libcp_context_failed(ctx))
     return 1;
 
-  // provenance 通道读取预处理后的流并在此停止: 不生成目标文件, 不调用
-  // 汇编器, 不调用链接器.
-  if (opt_dump_expansions || opt_verify_expansions) {
-    if (opt_dump_expansions)
+  // provenance 层读预处理后的流并在此停止: 依赖输出与 -E 输出都在它
+  // 之后, 不生成目标文件, 不调用汇编器, 不调用链接器.
+  if (opt_stop_layer == STOP_PROVENANCE) {
+    if (channel_requested[CHANNEL_DUMP_EXPANSIONS])
       libcp_expansion_dump(ctx, tok, open_file(opt_o ? opt_o : "-"));
-    if (opt_verify_expansions && !libcp_expansion_verify(ctx, tok))
+    if (channel_requested[CHANNEL_VERIFY_EXPANSIONS] && !libcp_expansion_verify(ctx, tok))
       return 1;
     return 0;
   }
@@ -818,9 +843,9 @@ static int cc1(void) {
   if (libcp_context_failed(ctx))
     return 1;
 
-  // AST 形状通道停在第 3 层与第 4 层之间: 不做 sema, 不生成目标文件,
-  // 不调用汇编器.
-  if (opt_dump_ast) {
+  // AST 层停在第 3 层与第 4 层之间: 不做 sema, 不生成目标文件, 不调用
+  // 汇编器.
+  if (opt_stop_layer == STOP_AST) {
     libcp_ast_dump(ctx, ast, open_file(opt_o ? opt_o : "-"));
     return 0;
   }
@@ -1033,11 +1058,9 @@ int main(int argc, char** argv) {
 
     assert(type == FILE_C);
 
-    // 只运行 libcp_preprocess (或 dump/reconstruct 原始 token 流或 CST 流,
-    // 或运行 provenance 通道).
-    if (opt_E || opt_M || opt_dump_tokens || opt_reconstruct || opt_dump_cst ||
-        opt_reconstruct_cst || opt_verify_cst || opt_dump_expansions || opt_verify_expansions ||
-        opt_dump_ast) {
+    // 只读通道 (已请求停止层非空), -E 与 -M 只运行前端, 不走汇编与链
+    // 接; 路由条件的通道成分由通道表登记的停止层派生, 这里不再逐个点名.
+    if (opt_E || opt_M || opt_stop_layer != STOP_NONE) {
       run_cc1(argc, argv, input, NULL);
       continue;
     }
