@@ -32,6 +32,8 @@
 #
 # 用法: test/diagnostic.sh ./chibicc (由 make test 与 make test-stage2 调用)
 
+[ $# -ne 1 ] && { echo "usage: $0 <compiler>  (例: ./chibicc)" >&2; exit 2; }
+
 chibicc="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 tmp=`mktemp -d /tmp/chibicc-diag-XXXXXX`
 trap 'rm -rf $tmp' INT TERM HUP EXIT
