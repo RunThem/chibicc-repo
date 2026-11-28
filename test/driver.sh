@@ -98,6 +98,38 @@ $chibicc -o > /dev/null 2> $tmp/usage.err
     grep -q "Try 'chibicc --help'" $tmp/usage.err
 check 'missing argument prints usage hint'
 
+# 路由行为锁: 只读通道的选项清单从 --help 的只读通道小节解析, 不手抄.
+# 小节头是单独一行, 选项行两空格缩进, 小节止于空行; 末尾说明句缩进更深,
+# 不匹配选项行模式. help 增删通道选项时锁自动跟进.
+channels=$(awk '
+    /^只读通道:$/ { in_section = 1; next }
+    in_section && /^$/ { in_section = 0 }
+    in_section && /^  -[a-z-]+ / { print $1 }
+' $tmp/help)
+[ -n "$channels" ]
+check 'help read-only channel section parses into options'
+
+# 每个通道以一个样本 C 文件运行 -###: 正确路由下 stderr 恰好一行, 是
+# 驱动的 -cc1 重入命令; 单行蕴含没有任何 as 或 ld 子进程行. 通道被错
+# 路由进编译路径时 stderr 变两到三行, 该锁当场红.
+echo 'int main(void) { return 0; }' > $tmp/route.c
+while IFS= read -r opt; do
+    ok=1
+    $chibicc -### $opt $tmp/route.c > /dev/null 2> $tmp/route.err || ok=0
+    [ "$(wc -l < $tmp/route.err)" -eq 1 ] || ok=0
+    grep -q ' -cc1 ' $tmp/route.err || ok=0
+    grep -q ' -cc1-input ' $tmp/route.err || ok=0
+    grep -qE '^(as|ld) ' $tmp/route.err && ok=0
+    if [ $ok -eq 0 ]; then
+        echo "$opt -### stderr was:" >&2
+        cat $tmp/route.err >&2
+    fi
+    [ $ok -eq 1 ]
+    check "read-only channel $opt routes to a single -cc1 re-entry"
+done <<EOF
+$channels
+EOF
+
 # -S
 echo 'int main() {}' | $chibicc -S -o- -xc - | grep -q 'main:'
 check -S
