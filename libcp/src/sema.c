@@ -948,8 +948,8 @@ LibcpNode* libcp_node_alloca(LibcpContext* ctx, LibcpNode* sz) {
 
 // 用已定型的操作数构建二元算术节点: 施加常规算术转换后节点返回时已
 // 完全定型, libcp_node_annotate_type 对它无事可做. 操作数已过接受性
-// 检查 - 裸 `+`/`-`, 复合赋值与自增自减在 sema 期经 canonical 谓词判定,
-// 消费者的缩放 helpers 只把已接受的操作数送进来 - 本函数因此不做检查.
+// 检查 - 裸 `+`/`-`, 下标, 复合赋值与自增自减在 sema 期经 canonical 谓词
+// 判定, 消费者的缩放 helpers 只把已接受的操作数送进来 - 本函数因此不做检查.
 // 忠实树里的 `+`/`-` 与消费者重建的节点靠 is_lowered 标记区分: 后者带着
 // 应有的字节偏移, 发射时按普通机器算术处理, 不会被缩放第二次.
 //
@@ -1974,9 +1974,10 @@ static bool ptr_arith_accepted(LibcpType* pt, LibcpType* ot) {
 }
 
 // 指针加减的操作数可接受性 (GLOSSARY: 接受性检查): 判定一对已定型操作数在
-// 给定加减运算下能否接受. 加减形态的判定汇到这里, 四处消费 - 裸 `+`/`-`
-// 的标注, 复合赋值 `+=`/`-=` 与自增自减的 sema 期检查, 常量求值器的镜像
-// (下标的归位属 #54). 语义按 C11 6.5.6 收紧 (#53, ADR 0003): 数值对任意;
+// 给定加减运算下能否接受. 加减形态的判定汇到这里, 五处消费 - 裸 `+`/`-`
+// 与下标的标注 (下标按 `*(x+y)` 的等价性以 ND_ADD 接入, #54), 复合赋值
+// `+=`/`-=` 与自增自减的 sema 期检查, 常量求值器的镜像. 语义按 C11 6.5.6
+// 收紧 (#53, ADR 0003): 数值对任意;
 // 一侧是指向对象类型的指针时, 另一侧必须是整数 (flonum 与 struct 拒绝,
 // void* 与整数的 GNU 扩展保持合法, VLA 指针同规); `ptr - ptr` 接受, 差值
 // 本身就是元素计数. 它只回答"能不能算", 结果类型, 缩放与读改写整形都
@@ -2266,16 +2267,14 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       return;
     }
     case ND_SUBSCRIPT: {
-      // `x[y]` 保持自身, 以指向类型为结论. 操作数对的接受条件与降级
-      // 还在这里时 new_add 的条件完全一致 - 两侧都是数值, 或一侧带 base
-      // 而另一侧不带 - 随后指向类型通过解引用所做的检查. 带缩放的
-      // `*(x+y)` 重写属于 codegen (A3.1).
+      // `x[y]` 保持自身, 以指向类型为结论. 下标是 `*(x + y)`, 操作数对的
+      // 接受性按加法走 canonical 谓词, 与裸 `+`/`-` 同规 (#54): 指针侧须为
+      // 指向对象类型的指针, 配对操作数须为整数. 指向类型随后的解引用 /
+      // void 检查留在原位. 带缩放的 `*(x+y)` 重写属于 codegen (A3.1).
       LibcpType* lt = node->lhs->ty;
       LibcpType* rt = node->rhs->ty;
 
-      if (!(libcp_is_numeric(lt) && libcp_is_numeric(rt)) && !lt->base && !rt->base)
-        libcp_error_tok(ctx, node->tok, "invalid operands");
-      if (lt->base && rt->base)
+      if (!arith_operands_accepted(ctx, ND_ADD, lt, rt))
         libcp_error_tok(ctx, node->tok, "invalid operands");
 
       LibcpType* base = lt->base ? lt->base : rt->base;
