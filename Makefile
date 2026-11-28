@@ -170,6 +170,7 @@ test: $(TESTS)
 	test/diagnostic.sh ./chibicc
 	test/warning.sh ./chibicc
 	test/shape.sh ./chibicc
+	test/invariant.sh "$(CC)"
 	test/ast.sh ./chibicc
 	test/trivia.sh ./chibicc
 	test/cst.sh ./chibicc
@@ -250,6 +251,7 @@ test-stage2: libcp.a stage2/libcp.a $(TESTS:test/%=stage2/test/%)
 	test/diagnostic.sh ./stage2/chibicc
 	test/warning.sh ./stage2/chibicc
 	test/shape.sh ./stage2/chibicc
+	LIBCP_LIB="$(CURDIR)/stage2/libcp.a" test/invariant.sh ./stage2/chibicc "-I$(CURDIR)/include"
 	test/ast.sh ./stage2/chibicc
 	test/trivia.sh ./stage2/chibicc
 	test/cst.sh ./stage2/chibicc

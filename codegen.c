@@ -2686,6 +2686,147 @@ static void verify_shaping(LibcpContext* ctx, LibcpObj* prog) {
   }
 }
 
+#ifdef CHIBICC_TEST_FAULTS
+// 故障注入 (工单 #59, ADR 0004): 仅 test/invariant.sh 以
+// -DCHIBICC_TEST_FAULTS 构建的 chibicc 编入这一块 - 形态仿库层
+// LIBCP_TEST_BUILTINS 先例, 生产构建零变化, verify_shaping 本身不受该
+// 开关控制. 环境变量 CHIBICC_TEST_FAULT 选号 1-6, 每号在整形出口对已
+// 整形的树伪造一条人为违例, 是否被终态检查命中由 test/invariant.sh 逐条
+// 断言; 未选号或目标构造不存在时不做任何事, 与普通编译无异. 编号与
+// 短名与文件头的六条共引.
+
+// 程序列表里第 idx (0 起) 个有函数体的函数; 供各条注入定位目标.
+static LibcpObj* fault_defined_fn(LibcpObj* prog, int idx) {
+  for (LibcpObj* fn = prog; fn; fn = fn->next) {
+    if (!fn->is_function || !fn->is_definition)
+      continue;
+    if (idx-- == 0)
+      return fn;
+  }
+  return NULL;
+}
+
+// 与终态检查同构的目标查找: 单字段各下潜一次, 列表字段沿链走. 表达式
+// 语句包着表达式, 函数体块包着语句链, 目标构造在哪个深度都找得到.
+static LibcpNode* fault_find(LibcpNode* node, bool (*pred)(LibcpNode*));
+
+static LibcpNode* fault_find_list(LibcpNode* head, bool (*pred)(LibcpNode*)) {
+  for (LibcpNode* n = head; n; n = n->next) {
+    LibcpNode* hit = fault_find(n, pred);
+    if (hit)
+      return hit;
+  }
+  return NULL;
+}
+
+static LibcpNode* fault_find(LibcpNode* node, bool (*pred)(LibcpNode*)) {
+  if (!node || pred(node))
+    return node;
+  for (int i = 0, count = libcp_node_child_count(node); i < count; i++) {
+    LibcpNodeChild child = libcp_node_child_at(node, i);
+    LibcpNode* hit       = child.is_list ? fault_find_list((LibcpNode*)child.node, pred) :
+                                           fault_find((LibcpNode*)child.node, pred);
+    if (hit)
+      return hit;
+  }
+  return NULL;
+}
+
+static LibcpNode* fault_first(LibcpObj* fn, bool (*pred)(LibcpNode*)) {
+  return fn ? fault_find_list(fn->body, pred) : NULL;
+}
+
+static bool fault_is_assign(LibcpNode* n) {
+  return n->kind == ND_ASSIGN;
+}
+
+static bool fault_is_var(LibcpNode* n) {
+  return n->kind == ND_VAR;
+}
+
+static bool fault_is_switch(LibcpNode* n) {
+  return n->kind == ND_SWITCH;
+}
+
+static bool fault_is_decl(LibcpNode* n) {
+  return n->kind == ND_DECL;
+}
+
+// 控制节点 (终态检查标签字段的那组种类).
+static bool fault_is_ctrl(LibcpNode* n) {
+  return n->kind == ND_WHILE || n->kind == ND_DO || n->kind == ND_FOR || n->kind == ND_SWITCH;
+}
+
+static void inject_shaping_fault(LibcpContext* ctx, LibcpObj* prog) {
+  const char* sel = getenv("CHIBICC_TEST_FAULT");
+  if (!sel || !*sel)
+    return;
+  int n = atoi(sel);
+
+  // 1 postorder: 伪造逃过改写的复合赋值残留, op 非零即残留; 它留在
+  // 节点路径上, 归 1 - 初始化器树内的同形残留才归 6.
+  if (n == 1) {
+    LibcpNode* node = fault_first(fault_defined_fn(prog, 0), fault_is_assign);
+    if (node)
+      node->assign.op = ND_ADD;
+    return;
+  }
+
+  // 2 label-order: 抹掉控制节点的 brk 标签, break 失去解析目标.
+  if (n == 2) {
+    LibcpNode* node = fault_first(fault_defined_fn(prog, 0), fault_is_ctrl);
+    if (node)
+      cg(node)->brk_label = NULL;
+    return;
+  }
+
+  // 3 per-fn-slots: 把一个函数的局部引用改指另一个函数的局部, 槽
+  // 归属错误函数.
+  if (n == 3) {
+    LibcpObj* fn    = fault_defined_fn(prog, 0);
+    LibcpObj* other = fault_defined_fn(prog, 1);
+    LibcpNode* node = fn ? fault_first(fn, fault_is_var) : NULL;
+    if (node && other && other->locals && !fn_owns_local(fn, other->locals))
+      node->decl.var = other->locals;
+    return;
+  }
+
+  // 4 no-reentry: 把 switch 的 case 链头挂回自身形成环, 发射器沿环
+  // 无限发射.
+  if (n == 4) {
+    LibcpNode* sw = fault_first(fault_defined_fn(prog, 0), fault_is_switch);
+    LibcpNode* c  = sw ? cg(sw)->case_next : NULL;
+    if (c)
+      cg(c)->case_next = c;
+    return;
+  }
+
+  // 5 shape-once: 宿主函数体内不可再有可抵达的函数定义记录; 整形摘链
+  // 后树中本无 FUNCDEF, 在块内语句链头插入一条记录伪造可达, 一律归 5.
+  if (n == 5) {
+    LibcpObj* fn = fault_defined_fn(prog, 0);
+    if (fn && fn->body && fn->body->kind == ND_BLOCK && fn->body->decl.body) {
+      LibcpNode* node     = libcp_node_new(ctx, ND_FUNCDEF, fn->body->decl.body->tok);
+      node->next          = fn->body->decl.body;
+      fn->body->decl.body = node;
+    }
+    return;
+  }
+
+  // 6 init-explicit: 同一条复合赋值残留伪造在已 resolve 的初始化器树
+  // 内, 归 6 而不是 1.
+  if (n == 6) {
+    LibcpNode* decl     = fault_first(fault_defined_fn(prog, 0), fault_is_decl);
+    LibcpInitTree* init = decl ? decl->decl.init_resolved : NULL;
+    if (init && init->expr) {
+      init->expr->kind      = ND_ASSIGN;
+      init->expr->assign.op = ND_ADD;
+    }
+    return;
+  }
+}
+#endif
+
 // 给局部变量分配偏移.
 static void assign_lvar_offsets(LibcpObj* prog) {
   for (LibcpObj* fn = prog; fn; fn = fn->next) {
@@ -2982,6 +3123,12 @@ void codegen(LibcpContext* ctx, LibcpObj* prog, FILE* out) {
   // 在它之前不得进行任何分配或发射 (不变量 2 与 3). 标签的名字在分配时
   // 逐个向 context 取号, 入口不预取.
   shape(ctx, prog);
+
+#ifdef CHIBICC_TEST_FAULTS
+  // 测试专用故障注入: 仅 -DCHIBICC_TEST_FAULTS 构建编入 (ADR 0004),
+  // 注入点在整形出口与终态检查之间; 生产构建没有这一块.
+  inject_shaping_fault(ctx, prog);
+#endif
 
   // 不变量的终态检查紧跟整形出口, 先于槽位分配与任何发射: 违反在这里
   // 以编号终止, 而不是在发射器崩溃或静默产出错码.
