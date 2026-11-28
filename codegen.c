@@ -1801,7 +1801,9 @@ static LibcpNode* mark_lowered(LibcpNode* node) {
 // 函数负责缩放.
 //
 // 它既是 codegen 自身 builder 调用的 helper, 也是发射器在发射时执行的
-// 忠实降级的定义 (PLAN B2); 无论哪条路径, 产物都带标记.
+// 忠实降级的定义 (PLAN B2); 无论哪条路径, 产物都带标记. 操作数可接受性
+// 由 sema 判定 (裸 `+`/`-`, 复合赋值与常量求值器走同一谓词): 本函数不
+// 检查, 只做定类型与缩放整形 (docs/02-architecture.md 2.4.5).
 static LibcpNode* new_add(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, LibcpToken* tok) {
   libcp_node_annotate_type(ctx, lhs);
   libcp_node_annotate_type(ctx, rhs);
@@ -1809,9 +1811,6 @@ static LibcpNode* new_add(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, Lib
   // num + num
   if (is_numeric(lhs->ty) && is_numeric(rhs->ty))
     return mark_lowered(libcp_node_arith(ctx, ND_ADD, lhs, rhs, tok));
-
-  if (lhs->ty->base && rhs->ty->base)
-    driver_error(ctx, tok, "invalid operands");
 
   // 把 `num + ptr` 规范化为 `ptr + num`.
   if (!lhs->ty->base && rhs->ty->base) {
@@ -1824,7 +1823,8 @@ static LibcpNode* new_add(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, Lib
   return mark_lowered(libcp_node_arith(ctx, ND_ADD, lhs, scale_rhs(ctx, lhs->ty, rhs, tok), tok));
 }
 
-// 与 `+` 一样, `-` 对指针类型同样重载.
+// 与 `+` 一样, `-` 对指针类型同样重载. 操作数可接受性由 sema 判定,
+// 本函数不检查, 只做定类型与缩放整形 (docs/02-architecture.md 2.4.5).
 static LibcpNode* new_sub(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, LibcpToken* tok) {
   libcp_node_annotate_type(ctx, lhs);
   libcp_node_annotate_type(ctx, rhs);
@@ -1844,14 +1844,11 @@ static LibcpNode* new_sub(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, Lib
   // ptr - ptr: 返回两者之间相隔多少个元素. 差值本身是元素个数,
   // 因此类型为 long 且不再转换; 只有其后的除法被转换. 减法节点
   // 也带标记 - 它是原始字节差, 会像构建出的 `ptr + num` 一样在
-  // `DIV` 之下经过发射器.
-  if (lhs->ty->base && rhs->ty->base) {
-    LibcpNode* node = mark_lowered(libcp_node_binary(ctx, ND_SUB, lhs, rhs, tok));
-    node->ty        = libcp_type_builtin(BT_LONG);
-    return libcp_node_arith(ctx, ND_DIV, node, libcp_node_num(ctx, lhs->ty->base->size, tok), tok);
-  }
-
-  driver_error(ctx, tok, "invalid operands");
+  // `DIV` 之下经过发射器. 走到这里时数值对与指针-数值组合已在上面
+  // 筛掉, 按 sema 的接受性判定, 剩下的组合两侧都带 base.
+  LibcpNode* node = mark_lowered(libcp_node_binary(ctx, ND_SUB, lhs, rhs, tok));
+  node->ty        = libcp_type_builtin(BT_LONG);
+  return libcp_node_arith(ctx, ND_DIV, node, libcp_node_num(ctx, lhs->ty->base->size, tok), tok);
 }
 
 // 为计算 VLA 大小生成代码: 类型持有的每个 VLA 一条赋值, 最内层
@@ -2086,9 +2083,9 @@ static LibcpNode*
 static LibcpNode* compound_op(LibcpContext* ctx, LibcpNode* node, LibcpNode* lhs, LibcpToken* tok) {
   LibcpNode* rhs = node->rhs;
 
-  // `+=`/`-=` 走 new_add/new_sub, 好让操作数检查运行, 指针算术也
-  // 像普通 `+`/`-` 那样精确缩放; 它们最终选定的操作数就是重建
-  // 表达式与 `lhs` 组合所用的那个.
+  // `+=`/`-=` 走 new_add/new_sub, 指针算术像普通 `+`/`-` 那样精确缩放;
+  // 操作数可接受性已在 sema 期判定, 缩放 helpers 不再检查. 它们最终选定
+  // 的操作数就是重建表达式与 `lhs` 组合所用的那个.
   if (node->assign.op == ND_ADD || node->assign.op == ND_SUB) {
     LibcpNode* scaled = node->assign.op == ND_ADD ? new_add(ctx, node->lhs, node->rhs, tok) :
                                                     new_sub(ctx, node->lhs, node->rhs, tok);

@@ -488,16 +488,20 @@ WANT
 # 闸门看见(语料里只有合法 C). 对应关系:
 #   f01 add_type 的 ND_ASSIGN 数组左值检查(留 sema);
 #   f02/f03 同一检查, 但只有经 to_assign / new_inc_dec 降级后才到达(A5.1 搬走降级);
-#   f04 new_add 的 invalid operands(A4.1 搬走 new_add, 检查留 sema);
+#   f04 裸 `p + q` 的 invalid operands: sema 标注 pass 的 canonical 接受性谓词
+#       (A4.1 搬走 new_add, 检查留 sema; #52 起裸形态, 复合赋值与常量求值器
+#       共用该谓词, 下标与自增自减的归位属 #54/#53);
 #   f05 resolve_labels 的配对检查(A2.1 搬走标签分配, 检查留 sema);
 #   f06 常量表达式里的下标 - 今天 add_type 已把它降成 DEREF, eval2 没有 DEREF 的 case,
 #       落到函数末尾的 error_tok; A1.1 给 eval 补上忠实的 ND_SUBSCRIPT 之后, 这条路径必须
 #       报同一文案同一锚点(下标节点自己的 tok);
 #   f07 求值器对函数调用的 not a compile-time constant;
 #   f08/f09 add_type 的 ND_DEREF 两检查(A3.1 改 ND_DEREF 的函数消解分支);
-#   f10/f11 new_sub 的 invalid operands: 裸 `1 - p` 与复合 `i -= p`(compound_op 把 -= 路由
-#       进 new_sub, 同一分支). 2026-09-29 给该分支补上 `lhs->ty->base &&` 守卫后, 这条路径
-#       由段错误转为诊断, 两例随修复锁定(A4.1 搬走 new_sub, 检查留 sema).
+#   f10/f11 裸 `1 - p` 与复合 `i -= p` 的 invalid operands: 同一谓词, f10 在标注 pass,
+#       f11 在复合赋值的 sema 期检查, 锚点同为运算符 token - f11 原先由 compound_op 路由
+#       进 codegen new_sub 报出, #52 把它平移到 sema 期, 文案, 锚点与退出码一字不动
+#       (A4.1 搬走 new_sub, 检查留 sema). 2026-09-29 给 new_sub 该分支补上
+#       `lhs->ty->base &&` 守卫后, 这条路径由段错误转为诊断, 两例随修复锁定.
 # 刻意不锁: ptr-ptr 的常量表达式(`int a[2]; long d = a - a;`). 它的两个操作数都会报错, 报哪一个
 # 取决于 `eval2(lhs) - eval(rhs)` 的求值顺序, 而 C 不规定它: clang 编出的 chibicc 先求 lhs
 # (锚第一个 a), chibicc 自举出的 stage2 先求 rhs(锚第二个 a) - 因为 codegen 的整数二元运算
