@@ -24,6 +24,10 @@ engineering skills 在探索代码库前应如何读取本仓库的领域文档.
 └── libcp/
 ```
 
+## 提交时机
+
+ADR 与 GLOSSARY 词条在定案的当轮提交, 不以未提交状态跨阶段. 后续流程的 worktree 与并发 subagent 看不见工作树里未提交的新文件, 悬挂只会带来兜底成本.
+
 ## 使用 glossary 的词汇
 
 输出中提到领域概念时 (issue 标题, 重构提案, 假设, 测试名), 使用 `GLOSSARY.md` 定义的术语, 不要漂移到 glossary 明确避免的同义词.
