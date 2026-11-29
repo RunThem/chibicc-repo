@@ -192,7 +192,8 @@ void libcp_context_define(LibcpContext* ctx, char* name, char* buf) {
 }
 
 // 执行一条 undef 并记录它; 记录下来的操作会在每次 reset 之后连同 -D
-// 一起按顺序回放. 执行与记录的顺序与 define 一致.
+// 一起按顺序回放. 执行与记录的顺序与 define 一致; U: 路径不会抛错,
+// 所以边界用 ENTER_VOID, 不需要归还字符串的清理变体.
 void libcp_context_undef(LibcpContext* ctx, char* name) {
   size_t n = strlen(name) + 3;
   char* s  = LIBCP_CALLOC(1, n);

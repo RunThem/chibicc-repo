@@ -223,7 +223,7 @@ libcp_context_set_diagnostic(ctx, on_diagnostic, user);
 
 每个会报告错误的公共入口都是一个错误边界:
 
-- 错误经回调报告后, 库 longjmp 回当前公共入口.
+- 错误经回调报告后, 库 longjmp 回消费者发起调用的那层公共入口; 嵌套的公共入口只弹掉自己的 frame, 不拦截错误.
 - 入口返回自己的失败值: 指针函数返回 NULL, `bool` 函数返回 false, `void` 函数直接返回.
 - context 的 `failed` 标志置位, 直到 reset.
 

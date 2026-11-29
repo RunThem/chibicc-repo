@@ -884,6 +884,10 @@ static int cc1(void) {
   // 遍历 AST, 发射汇编.
   codegen(ctx, prog, output_buf);
   fclose(output_buf);
+  // 标注边界把库层错误转为 failed 返回; 诊断已经打印, 这里不写出可能
+  // 残缺的汇编, 与旧的进程内退出行为保持一致.
+  if (libcp_context_failed(ctx))
+    exit(1);
 
   // 把汇编文本写入文件.
   FILE* out = open_file(output_file);
