@@ -695,7 +695,7 @@ static LibcpType*
 
   // 该维度表示定长数组还是 VLA, 取决于长度表达式是否是常量表达式 -
   // 这是语义问题. 表达式在这里原样记录, 由 sema 在解析声明符时决定
-  // 类型 (见 resolve_type).
+  // 类型 (见 libcp_sema_resolve_type).
   return libcp_array_of_dim(ctx, ty, expr);
 }
 
@@ -2106,7 +2106,7 @@ static LibcpNode* function_def(LibcpContext* ctx,
   }
 
   // 参数在整个函数体内可见, 因此从这时起遮蔽同名 typedef; 作用域在函数体
-  // 自身作用域之上, 与旧的 begin_function 登记位置一致.
+  // 自身作用域之上, 与 libcp_sema_begin_function 的登记位置一致.
   enter_scope(ctx);
   for (LibcpType* p = ty->params; p; p = p->next)
     if (p->name)

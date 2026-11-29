@@ -24,23 +24,15 @@
 //
 // 常量表达式求值器 (libcp_sema_eval 及其同族) 位于 sema-eval.c, 两个
 // pass 都会使用它, 预处理器也通过 libcp_const_expr 用它处理 `#if`.
+// 对象创建与节点构造 (A 分区) 位于 sema-objects.c, 两个 pass 经它
+// 声明内建, 建立函数变量, 并整形调用.
 //
 // 少量类型层工具导出给自行构建节点的消费者 - libcp_node_annotate_type,
 // libcp_node_arith, usual_arith_conv, libcp_get_common_type,
-// libcp_node_cast 以及节点构造函数 (见 libcp.h). 消费者从这里获得
+// libcp_node_cast 以及节点构造函数 (见 libcp.h). 消费者从 sema 层获得
 // 转换, 而不是重新实现它们; 它提供的是形状, 不是语义.
 
 #include "libcp.h"
-
-// `fn->locals` 是 context 的 `locals` 链表拼接进的那个字段;
-// 这两个辅助函数把字段访问挡在下面的宏之外.
-static LibcpObj* obj_locals(LibcpObj* fn) {
-  return fn->locals;
-}
-
-static void set_obj_locals(LibcpObj* fn, LibcpObj* v) {
-  fn->locals = v;
-}
 
 static void layout_struct(LibcpContext* ctx, LibcpType* ty);
 static void layout_union(LibcpContext* ctx, LibcpType* ty);
@@ -52,12 +44,8 @@ static void resolve_chain(LibcpContext* ctx, LibcpNode* node);
 static void resolve_function(LibcpContext* ctx, LibcpNode* node);
 static void resolve_enum_records(LibcpContext* ctx, LibcpNode* recs);
 static void resolve_type_exprs(LibcpContext* ctx, LibcpType* ty);
-static void resolve_type(LibcpContext* ctx, LibcpType* ty);
 static void serialize_gvar(LibcpContext* ctx, LibcpNode* node);
 static int attr_align(LibcpContext* ctx, LibcpVarAttr* attr);
-static LibcpObj* new_gvar(LibcpContext* ctx, char* name, LibcpType* ty);
-static LibcpObj* new_lvar(LibcpContext* ctx, char* name, LibcpType* ty);
-static char* new_unique_name(LibcpContext* ctx);
 static LibcpMember* get_struct_member(LibcpType* ty, LibcpToken* tok);
 
 // 为当前正在分析的函数创建的所有局部变量实例都累积到这个链表.
@@ -70,53 +58,6 @@ static LibcpMember* get_struct_member(LibcpType* ty, LibcpToken* tok);
 
 // `alloca` 的声明, VLA 的整形会调用它. 它是一个全局对象, 以便调用节点
 // 能引用它, 但永远不是定义, 因此 codegen 不会为它发射任何内容.
-
-// 只有 sema 才会产生的节点形态的构造函数: 已绑定名字 (解析器把名字
-// 留作未绑定的 ND_IDENT), VLA 指示符, 以及类型在创建时即确定而不是
-// 从 token 读出的数值字面量. 已导出 (见 libcp.h): 构建节点的消费者
-// 需要节点一到达就已定型, 而这些是它自己无法构造的形态.
-LibcpNode* libcp_node_var(LibcpContext* ctx, LibcpObj* var, LibcpToken* tok) {
-  LibcpNode* node = libcp_node_new(ctx, ND_VAR, tok);
-  node->decl.var  = var;
-  return node;
-}
-
-LibcpNode* libcp_node_vla_ptr(LibcpContext* ctx, LibcpObj* var, LibcpToken* tok) {
-  LibcpNode* node = libcp_node_new(ctx, ND_VLA_PTR, tok);
-  node->decl.var  = var;
-  return node;
-}
-
-LibcpNode* libcp_node_long(LibcpContext* ctx, int64_t val, LibcpToken* tok) {
-  LibcpNode* node = libcp_node_new(ctx, ND_NUM, tok);
-  node->value.val = val;
-  node->ty        = libcp_ty_long;
-  return node;
-}
-
-// 隐式转换唯一的构建点: sema 插入的每个转换 - 常规算术转换, 赋值,
-// return 或实参转换到目标类型, 整形后的自增恢复操作数类型所用的
-// 转换 - 都经过这里, 因此标记节点只需一次赋值. 源码写出的 cast 由
-// 解析器以 ND_CAST 节点到达, 其标记保持 false, 由 libcp_node_annotate_type
-// 解析而不是构建.
-LibcpNode* libcp_node_cast(LibcpContext* ctx, LibcpNode* expr, LibcpType* ty) {
-  libcp_node_annotate_type(ctx, expr);
-
-  LibcpNode* node         = libcp_tu_calloc(ctx, 1, sizeof(LibcpNode));
-  node->kind              = ND_CAST;
-  node->tok               = expr->tok;
-  node->lhs               = expr;
-  node->ty                = libcp_copy_type(ctx, ty);
-  node->value.is_implicit = true;
-  return node;
-}
-
-// resolve pass 已声明的对象或枚举常量.
-typedef struct {
-  LibcpObj* var;
-  LibcpType* enum_ty;
-  int enum_val;
-} LibcpVarScope;
 
 // 表示一个块作用域.
 struct libcp_sema_scope {
@@ -172,7 +113,7 @@ static void leave_scope(LibcpContext* ctx) {
 }
 
 // 按名字查找变量.
-static LibcpVarScope* find_var(LibcpContext* ctx, LibcpToken* tok) {
+LibcpVarScope* libcp_sema_find_var(LibcpContext* ctx, LibcpToken* tok) {
   for (LibcpSemaScope* sc = scope; sc; sc = sc->next) {
     LibcpVarScope* sc2 = libcp_hashmap_get2(ctx, &sc->vars, tok->loc, tok->len);
     if (sc2)
@@ -181,7 +122,7 @@ static LibcpVarScope* find_var(LibcpContext* ctx, LibcpToken* tok) {
   return NULL;
 }
 
-static LibcpVarScope* push_scope(LibcpContext* ctx, char* name) {
+LibcpVarScope* libcp_sema_push_scope(LibcpContext* ctx, char* name) {
   // 在当前作用域登记一个名字, 返回其绑定槽.
   LibcpVarScope* sc = libcp_tu_calloc(ctx, 1, sizeof(LibcpVarScope));
   libcp_hashmap_put(ctx, &scope->vars, name, sc);
@@ -229,7 +170,7 @@ static LibcpObj* declare_function(LibcpContext* ctx,
       libcp_error_tok(ctx, tok, "static declaration follows a non-static declaration");
     fn->is_definition = fn->is_definition || is_definition;
   } else {
-    fn                = new_gvar(ctx, name, ty);
+    fn                = libcp_sema_new_gvar(ctx, name, ty);
     fn->is_function   = true;
     fn->is_definition = is_definition;
     fn->is_static     = attr->is_static || (attr->is_inline && !attr->is_extern);
@@ -455,7 +396,7 @@ static void resolve_enum_records(LibcpContext* ctx, LibcpNode* recs) {
       recs->value.val = val++;
       recs->ty_op     = NULL;
 
-      LibcpVarScope* sc = push_scope(ctx, libcp_get_ident(ctx, recs->tok));
+      LibcpVarScope* sc = libcp_sema_push_scope(ctx, libcp_get_ident(ctx, recs->tok));
       sc->enum_ty       = ety;
       sc->enum_val      = recs->value.val;
       recs              = recs->next;
@@ -466,7 +407,7 @@ static void resolve_enum_records(LibcpContext* ctx, LibcpNode* recs) {
 // 完成解析器声明符层无法决定的类型记录. 它遍历声明符构建的类型, 使内层
 // 维度或操作数先于包住它的外层确定 - 与解析器自身递归的顺序一致.
 // 记录一旦被消费就清零, 因此再次调用没有代价.
-static void resolve_type(LibcpContext* ctx, LibcpType* ty) {
+void libcp_sema_resolve_type(LibcpContext* ctx, LibcpType* ty) {
   if (!ty)
     return;
 
@@ -479,11 +420,11 @@ static void resolve_type(LibcpContext* ctx, LibcpType* ty) {
       // sizeof/alignof 操作数, 解引用). 数组或函数目标仍须确定: 它自带
       // 元素大小以及待定的维度或参数类型.
       if (ty->base && ty->base->kind != TY_STRUCT && ty->base->kind != TY_UNION)
-        resolve_type(ctx, ty->base);
+        libcp_sema_resolve_type(ctx, ty->base);
       break;
-    case TY_VLA: resolve_type(ctx, ty->base); break;
+    case TY_VLA: libcp_sema_resolve_type(ctx, ty->base); break;
     case TY_ARRAY:
-      resolve_type(ctx, ty->base);
+      libcp_sema_resolve_type(ctx, ty->base);
       // 解析器在尚未布局的聚合之上构建的数组曾用占位值定大小;
       // 元素类型已完整, 现在重新计算. (待定维度在下面重算.)
       if (!ty->dim_len && ty->array_len >= 0) {
@@ -515,9 +456,9 @@ static void resolve_type(LibcpContext* ctx, LibcpType* ty) {
         resolve_enum_records(ctx, ty->spec_decls);
         ty->spec_decls = NULL;
       }
-      resolve_type(ctx, ty->return_ty);
+      libcp_sema_resolve_type(ctx, ty->return_ty);
       for (LibcpType* param = ty->params; param; param = param->next)
-        resolve_type(ctx, param);
+        libcp_sema_resolve_type(ctx, param);
       break;
     default: break;
   }
@@ -535,7 +476,7 @@ static void resolve_type(LibcpContext* ctx, LibcpType* ty) {
     // 声明符其余的类型, 而且已经附加到该记录上的参数名必须在替换后
     // 保留 (F1).
     libcp_node_annotate_type(ctx, expr);
-    resolve_type(ctx, expr->ty);
+    libcp_sema_resolve_type(ctx, expr->ty);
 
     LibcpToken* name     = ty->name;
     LibcpToken* name_pos = ty->name_pos;
@@ -564,17 +505,17 @@ static void resolve_type(LibcpContext* ctx, LibcpType* ty) {
 
 // 遍历类型的待定记录, 解析挂在它们上面的表达式节点 (数组维度, typeof
 // 操作数, 对齐, 位域宽度) 但不求值: 其中的名字被绑定, 其中的声明记录
-// (常量上下文中可以出现语句表达式) 被声明, 使 resolve_type 随后执行的
-// 求值面对完整的信息.
+// (常量上下文中可以出现语句表达式) 被声明, 使 libcp_sema_resolve_type
+// 随后执行的求值面对完整的信息.
 static void resolve_type_exprs(LibcpContext* ctx, LibcpType* ty) {
   if (!ty)
     return;
 
   switch (ty->kind) {
     case TY_PTR:
-      // 指针的目标在使用点确定, 与 resolve_type 的规则完全一致. 在这里
-      // 下钻到聚合目标会让其成员的维度在最早提及该指针的那条声明的位置
-      // 解析, 早于它们命名的常量进入作用域.
+      // 指针的目标在使用点确定, 与 libcp_sema_resolve_type 的规则完全
+      // 一致. 在这里下钻到聚合目标会让其成员的维度在最早提及该指针的
+      // 那条声明的位置解析, 早于它们命名的常量进入作用域.
       if (ty->base && ty->base->kind != TY_STRUCT && ty->base->kind != TY_UNION)
         resolve_type_exprs(ctx, ty->base);
       break;
@@ -622,7 +563,7 @@ static int attr_align(LibcpContext* ctx, LibcpVarAttr* attr) {
     return attr->align;
   }
   if (attr->align_ty) {
-    resolve_type(ctx, attr->align_ty);
+    libcp_sema_resolve_type(ctx, attr->align_ty);
     attr->align    = attr->align_ty->align;
     attr->align_ty = NULL;
     return attr->align;
@@ -641,10 +582,10 @@ static int align_down(int n, int align) {
 static void finalize_members(LibcpContext* ctx, LibcpType* ty) {
   for (LibcpMember* mem = ty->members; mem; mem = mem->next) {
     resolve_type_exprs(ctx, mem->ty);
-    resolve_type(ctx, mem->ty);
+    libcp_sema_resolve_type(ctx, mem->ty);
 
     if (mem->align_ty) {
-      resolve_type(ctx, mem->align_ty);
+      libcp_sema_resolve_type(ctx, mem->align_ty);
       mem->align    = mem->align_ty->align;
       mem->align_ty = NULL;
     }
@@ -691,12 +632,12 @@ static void eval_bitfield_widths(LibcpContext* ctx, LibcpType* ty) {
 }
 
 // 为 struct 的每个成员分配偏移, 并计算其大小与对齐. 解析器构建成员链表
-// (语法形状) 并标记完成; resolve_type 在首次见到时调用这里, 嵌套聚合
-// 按 resolve 顺序由内向外完成布局.
+// (语法形状) 并标记完成; libcp_sema_resolve_type 在首次见到时调用这里,
+// 嵌套聚合按 resolve 顺序由内向外完成布局.
 static void layout_struct(LibcpContext* ctx, LibcpType* ty) {
   // 类型上的 `aligned` 属性是解析器记录的常量表达式; 必须在计算偏移
   // 之前确定.
-  resolve_type(ctx, ty);
+  libcp_sema_resolve_type(ctx, ty);
 
   // 防御性检查: 不完整类型没有可放置的成员.
   if (ty->size < 0)
@@ -736,7 +677,7 @@ static void layout_struct(LibcpContext* ctx, LibcpType* ty) {
 // union 不需要成员偏移 (它们全为零), 只需要成员大小的最大值与最大的
 // 成员对齐.
 static void layout_union(LibcpContext* ctx, LibcpType* ty) {
-  resolve_type(ctx, ty);
+  libcp_sema_resolve_type(ctx, ty);
 
   if (ty->size < 0)
     return;
@@ -751,262 +692,6 @@ static void layout_union(LibcpContext* ctx, LibcpType* ty) {
       ty->size = mem->ty->size;
   }
   ty->size = libcp_align_to(ty->size, ty->align);
-}
-
-// 绑定未解析的名字. 变量或函数引用变成 ND_VAR; 枚举常量变成 ND_NUM.
-static void bind_ident(LibcpContext* ctx, LibcpNode* node) {
-  LibcpToken* tok   = node->tok;
-  LibcpVarScope* sc = find_var(ctx, tok);
-  LibcpObj* var     = sc ? sc->var : NULL;
-
-  if (var) {
-    // 对 "static inline" 函数记录引用, 使存活分析能分辨哪些真正被需要.
-    if (var->is_function) {
-      if (sema_fn)
-        libcp_strarray_push(ctx, &sema_fn->refs, var->name);
-      else
-        var->is_root = true;
-    }
-
-    node->kind     = ND_VAR;
-    node->decl.var = var;
-    node->ty       = var->ty;
-    return;
-  }
-
-  if (sc && sc->enum_ty) {
-    node->kind      = ND_NUM;
-    node->value.val = sc->enum_val;
-    node->ty        = libcp_ty_int;
-    return;
-  }
-
-  if (libcp_equal(tok->next, "("))
-    libcp_error_tok(ctx, tok, "implicit declaration of a function");
-  libcp_error_tok(ctx, tok, "undefined variable");
-}
-
-static LibcpObj* new_var(LibcpContext* ctx, char* name, LibcpType* ty) {
-  // 创建一个对象, 完成其类型, 并在当前作用域登记名字.
-  LibcpObj* var = libcp_tu_calloc(ctx, 1, sizeof(LibcpObj));
-  var->name     = name;
-  var->ty       = ty;
-  resolve_type(ctx, ty);
-  var->align                 = ty->align;
-  push_scope(ctx, name)->var = var;
-  return var;
-}
-
-static LibcpObj* new_lvar(LibcpContext* ctx, char* name, LibcpType* ty) {
-  // 创建局部变量, 并挂到当前函数的局部变量链表头部.
-  LibcpObj* var = new_var(ctx, name, ty);
-  var->is_local = true;
-  var->next     = locals;
-  locals        = var;
-  return var;
-}
-
-// 具名对象的类型: 携带其名字的逐对象副本, 在 resolve_type 完成类型之后
-// 制作, 此时柔性数组与数组补全标志已最终确定. 共享的内建, tag 与
-// typedef 记录永不被写入 (F1). VLA 记录是 codegen 用来索引运行时大小
-// 的身份, typedef 的 VLA 被使用它的声明有意共享 (A10.2), 因此原样
-// 返回; 其名字槽保持未设置.
-static LibcpType* named_type(LibcpContext* ctx, LibcpType* ty, LibcpToken* name_tok) {
-  if (ty->kind == TY_VLA)
-    return ty;
-
-  LibcpType* copy = libcp_copy_type(ctx, ty);
-  copy->name      = name_tok;
-  return copy;
-}
-
-static LibcpObj* new_gvar(LibcpContext* ctx, char* name, LibcpType* ty) {
-  // 创建全局变量, 并挂到全局变量链表头部; 默认是 static 定义.
-  LibcpObj* var      = new_var(ctx, name, ty);
-  var->next          = globals;
-  var->is_static     = true;
-  var->is_definition = true;
-  globals            = var;
-  return var;
-}
-
-// 内建声明像其他对象一样登记在文件作用域, 但不接入 globals 链表:
-// codegen 从不发射它, 把它排除在外可以让该链表保持为当前翻译单元的
-// 纯粹结果, 而不需要 libcp_sema() 事后摘除.
-static LibcpObj* new_builtin_gvar(LibcpContext* ctx, char* name, LibcpType* ty) {
-  LibcpObj* var      = new_var(ctx, name, ty);
-  var->is_static     = true;
-  var->is_definition = true;
-  return var;
-}
-
-// 隐藏对象的匿名名字 - 字符串字面量全局对象, static 局部变量以及
-// sema 分配的控制流标签 - 都来自这一个计数器.
-// 编译器自行命名的对象只有一个名字工厂: 字符串字面量全局对象,
-// 块作用域 static, 复合字面量与控件流标签都从这个计数器取值, 因此
-// 它们的编号按创建顺序交错 - 而 .data 块顺序就是创建顺序, 这也是
-// 即使标签分配搬走, 这些分配仍留在 sema 一侧的原因. 格式是关键:
-// 快照规范化器只重新编号后缀恰好为 ".<digits>" 的标签, 因此前缀变化
-// 即使编号没动也会表现为 diff. A2.1 把标签分配移到 codegen, 但使用
-// 同一个命名空间 (同一个计数器), 而不是并行的另一个.
-#define unique_name_id (ctx->unique_name_id)
-
-static char* new_unique_name(LibcpContext* ctx) {
-  return libcp_format(ctx, ".L..%d", unique_name_id++);
-}
-
-// 对计数器的消耗式读取 (公共后端支持面, issue #18): 返回的号不会再
-// 发出, 因此消费者用它构造的名字与库的匿名对象不会冲突.
-int libcp_context_take_unique_name(LibcpContext* ctx) {
-  return unique_name_id++;
-}
-
-static LibcpObj* new_anon_gvar(LibcpContext* ctx, LibcpType* ty) {
-  // 为隐藏对象创建一个匿名全局对象.
-  return new_gvar(ctx, new_unique_name(ctx), ty);
-}
-
-static LibcpObj* new_string_literal(LibcpContext* ctx, char* p, LibcpType* ty) {
-  // 为字符串字面量创建一个匿名全局对象, 数据直接指向字面量内容.
-  LibcpObj* var  = new_anon_gvar(ctx, ty);
-  var->init_data = p;
-  return var;
-}
-
-static void create_param_lvars(LibcpContext* ctx, LibcpType* param) {
-  // 递归到参数链表末尾, 再依次创建局部变量, 保持参数顺序; 参数名缺失
-  // 时报错.
-  if (param) {
-    create_param_lvars(ctx, param->next);
-    if (!param->name)
-      libcp_error_tok(ctx, param->name_pos, "parameter name omitted");
-    new_lvar(ctx, libcp_get_ident(ctx, param->name), param);
-  }
-}
-
-// 建立函数定义拥有的变量: 参数 (包括大 struct/union 返回值所用的隐藏
-// 缓冲区), __va_area__ 与 __alloca_size__ 辅助变量, 以及 __func__ /
-// __FUNCTION__ 字符串. resolve pass 在到达函数体时调用一次, 使所有
-// 内容的创建顺序与过去一致.
-static void begin_function(LibcpContext* ctx, LibcpObj* fn, LibcpType* ty) {
-  locals = NULL;
-  create_param_lvars(ctx, ty->params);
-
-  // 大 struct/union 返回值的缓冲区作为隐藏的第一个参数传入.
-  LibcpType* rty = ty->return_ty;
-  if ((rty->kind == TY_STRUCT || rty->kind == TY_UNION) && rty->size > 16)
-    new_lvar(ctx, "", libcp_type_pointer_to(ctx, rty));
-
-  fn->params = locals;
-
-  if (ty->is_variadic)
-    fn->va_area = new_lvar(ctx, "__va_area__", libcp_array_of(ctx, libcp_ty_char, 136));
-  fn->alloca_bottom = new_lvar(ctx, "__alloca_size__", libcp_type_pointer_to(ctx, libcp_ty_char));
-
-  // [https://www.sigbus.info/n1570#6.4.2.2p1] "__func__" 被自动定义为
-  // 包含当前函数名的局部变量.
-  push_scope(ctx, "__func__")->var =
-      new_string_literal(ctx, fn->name, libcp_array_of(ctx, libcp_ty_char, strlen(fn->name) + 1));
-
-  // [GNU] __FUNCTION__ 是 __func__ 的另一个名字.
-  push_scope(ctx, "__FUNCTION__")->var =
-      new_string_literal(ctx, fn->name, libcp_array_of(ctx, libcp_ty_char, strlen(fn->name) + 1));
-}
-
-static void declare_builtin_functions(LibcpContext* ctx) {
-  // 声明内建 alloca: 它是只有声明没有定义的对象, 供 VLA 的整形调用.
-  LibcpType* ty                 = libcp_func_type(ctx, libcp_type_pointer_to(ctx, libcp_ty_void));
-  ty->params                    = libcp_copy_type(ctx, libcp_ty_int);
-  builtin_alloca                = new_builtin_gvar(ctx, "alloca", ty);
-  builtin_alloca->is_definition = false;
-}
-
-// 为 VLA 声明构建 `alloca(<size>)` 调用节点. 该调用到达时已完全定型,
-// 因此 libcp_node_annotate_type 会跳过它, codegen 按名字识别这个内建.
-LibcpNode* libcp_node_alloca(LibcpContext* ctx, LibcpNode* sz) {
-  LibcpNode* node =
-      libcp_node_unary(ctx, ND_FUNCALL, libcp_node_var(ctx, builtin_alloca, sz->tok), sz->tok);
-  node->ctrl.func_ty = builtin_alloca->ty;
-  node->ty           = builtin_alloca->ty->return_ty;
-  node->ctrl.args    = sz;
-  libcp_node_annotate_type(ctx, sz);
-  return node;
-}
-
-// 用已定型的操作数构建二元算术节点: 施加常规算术转换后节点返回时已
-// 完全定型, libcp_node_annotate_type 对它无事可做. 操作数已过接受性
-// 检查 - 裸 `+`/`-`, 下标, 复合赋值与自增自减在 sema 期经接受性谓词
-// 判定, 消费者的缩放 helpers 只把已接受的操作数送进来 - 本函数因此不做检查.
-// 忠实树里的 `+`/`-` 与消费者重建的节点靠 is_lowered 标记区分: 后者带着
-// 应有的字节偏移, 发射时按普通机器算术处理, 不会被缩放第二次.
-//
-// 已导出: 消费者由此获得已定型的二元节点, 以及 sema 的转换决策,
-// 无需重新实现其中任何一项.
-LibcpNode* libcp_node_arith(LibcpContext* ctx,
-                            LibcpNodeKind kind,
-                            LibcpNode* lhs,
-                            LibcpNode* rhs,
-                            LibcpToken* tok) {
-  libcp_node_annotate_type(ctx, lhs);
-  libcp_node_annotate_type(ctx, rhs);
-  libcp_usual_arith_conv(ctx, &lhs, &rhs);
-
-  LibcpNode* node = libcp_node_binary(ctx, kind, lhs, rhs, tok);
-  node->ty        = lhs->ty;
-  return node;
-}
-
-// 把忠实调用节点变成 codegen 期望的形状: 被调者必须是函数或指向函数的
-// 指针, 每个实参转换到其参数类型 (超出参数列表的实参改为提升, 因为它
-// 属于可变参数尾部), 并记录结果类型 - struct 或 union 结果类型告诉
-// 消费者要分配调用写入的缓冲区. `tok` 是调用的右括号, 实参个数诊断
-// 锚定在那里.
-static void lower_funcall(LibcpContext* ctx, LibcpNode* node, LibcpToken* tok) {
-  LibcpNode* fn = node->lhs;
-  LibcpType* ty = fn->ty;
-
-  if (ty->kind != TY_FUNC && (ty->kind != TY_PTR || ty->base->kind != TY_FUNC))
-    libcp_error_tok(ctx, fn->tok, "not a function");
-
-  if (ty->kind != TY_FUNC)
-    ty = ty->base;
-
-  node->ctrl.func_ty = ty;
-
-  LibcpType* param_ty = ty->params;
-  LibcpNode head      = {};
-  LibcpNode* cur      = &head;
-
-  for (LibcpNode* arg = node->ctrl.args; arg;) {
-    LibcpNode* next = arg->next;
-    libcp_node_annotate_type(ctx, arg);
-
-    if (!param_ty && !ty->is_variadic)
-      libcp_error_tok(ctx, tok, "too many arguments");
-
-    if (param_ty) {
-      if (param_ty->kind != TY_STRUCT && param_ty->kind != TY_UNION)
-        arg = libcp_node_cast(ctx, arg, param_ty);
-      param_ty = param_ty->next;
-    } else if (arg->ty->kind == TY_FLOAT) {
-      // 若省略参数类型 (例如在 "..." 中), float 实参提升为 double.
-      arg = libcp_node_cast(ctx, arg, libcp_ty_double);
-    }
-
-    arg->next = NULL;
-    cur = cur->next = arg;
-    arg             = next;
-  }
-
-  if (param_ty)
-    libcp_error_tok(ctx, tok, "too few arguments");
-
-  node->ctrl.args = head.next;
-  node->ty        = ty->return_ty;
-
-  // struct 或 union 返回值使用调用者拥有的缓冲区, 但槽位本身属于消费者
-  // (PLAN A6.1): codegen 的 shaping pass 在分配栈帧布局之前创建它.
-  // 留在这里的是结论 - 返回类型 - 供该 pass 读取.
 }
 
 static LibcpInitTree* new_resolved_init(LibcpContext* ctx, LibcpType* ty, bool is_flexible) {
@@ -1761,7 +1446,7 @@ static void resolve_member(LibcpContext* ctx, LibcpNode* node) {
 
   // 访问要求成员已放置. 裸的 `struct S {...};` 定义不携带声明记录,
   // 因此第一个通过指针到达的访问到来时, 还没有任何东西布局过该类型.
-  resolve_type(ctx, ty);
+  libcp_sema_resolve_type(ctx, ty);
 
   bool flattened = false;
   LibcpNode* cur = operand;
@@ -1820,7 +1505,7 @@ static void select_generic(LibcpContext* ctx, LibcpNode* node) {
       if (!sel)
         sel = assoc->lhs;
     } else {
-      resolve_type(ctx, assoc->ty_op);
+      libcp_sema_resolve_type(ctx, assoc->ty_op);
       if (libcp_is_compatible(ty, assoc->ty_op))
         sel = assoc->lhs;
     }
@@ -2048,13 +1733,13 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       LibcpType* rt = node->rhs->ty;
 
       // 指针算术要消费指向类型的大小: codegen 用它缩放整数操作数, 并把
-      // `ptr - ptr` 的差值除以它. resolve_type 的指针规则有意不碰
-      // struct/union 目标, 因此必须在这里的使用点触发布局; 否则 codegen
-      // 会用占位大小 0 缩放.
+      // `ptr - ptr` 的差值除以它. libcp_sema_resolve_type 的指针规则有意
+      // 不碰 struct/union 目标, 因此必须在这里的使用点触发布局; 否则
+      // codegen 会用占位大小 0 缩放.
       if (lt->base)
-        resolve_type(ctx, lt->base);
+        libcp_sema_resolve_type(ctx, lt->base);
       if (rt->base)
-        resolve_type(ctx, rt->base);
+        libcp_sema_resolve_type(ctx, rt->base);
 
       if (!libcp_sema_arith_operands_accepted(ctx, node->kind, lt, rt))
         libcp_error_tok(ctx, node->tok, "invalid operands");
@@ -2134,7 +1819,7 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       return;
     case ND_FUNCALL:
       // 标注忠实调用节点: 被调者检查, 实参转换与返回缓冲区.
-      lower_funcall(ctx, node, node->tok);
+      libcp_sema_lower_funcall(ctx, node, node->tok);
       return;
     case ND_NOT:
     case ND_LOGOR:
@@ -2153,7 +1838,7 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       // 物化字面量的匿名全局对象, 就在字面量定型的这里创建 (PLAN
       // 契约 4). 节点保持自己的 kind 并指向该对象: 消费者 - 求值器与
       // codegen 的地址生成 - 读取 `node->decl.var`.
-      LibcpObj* var  = new_string_literal(ctx, node->tok->str, node->tok->ty);
+      LibcpObj* var  = libcp_sema_new_string_literal(ctx, node->tok->str, node->tok->ty);
       node->decl.var = var;
       node->ty       = var->ty;
       return;
@@ -2161,7 +1846,7 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_IDENT:
       // resolve pass 在重建名字书写时所在的作用域时绑定每个名字; 这里是
       // 为求值器直接到达的节点准备的安全网.
-      bind_ident(ctx, node);
+      libcp_sema_bind_ident(ctx, node);
       return;
     case ND_VAR:
     case ND_VLA_PTR: node->ty = node->decl.var->ty; return;
@@ -2180,7 +1865,7 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       }
       // 读取操作数类型是为了取大小, 因此布局必须完整; 通过解引用到达的
       // struct 单靠指针规则不会被放置.
-      resolve_type(ctx, ty);
+      libcp_sema_resolve_type(ctx, ty);
 
       node->ty = libcp_ty_ulong;
       if (node->kind == ND_SIZEOF && ty->kind == TY_VLA)
@@ -2192,8 +1877,8 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_TYPES_COMPATIBLE:
       // `__builtin_types_compatible_p(T1, T2)`: 在 `val` 中给出 0/1
       // 结论, 类型与它一贯折叠成的字面量相同.
-      resolve_type(ctx, node->ty_op);
-      resolve_type(ctx, node->value.ty_op2);
+      libcp_sema_resolve_type(ctx, node->ty_op);
+      libcp_sema_resolve_type(ctx, node->value.ty_op2);
       node->value.val    = libcp_is_compatible(node->ty_op, node->value.ty_op2);
       node->ty_op        = NULL;
       node->value.ty_op2 = NULL;
@@ -2202,7 +1887,7 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_REG_CLASS: {
       // `__builtin_reg_class(T)`: 整数或指针, 浮点, 或其他, 在 `val` 中
       // 给出 0/1/2 结论.
-      resolve_type(ctx, node->ty_op);
+      libcp_sema_resolve_type(ctx, node->ty_op);
       LibcpType* ty = node->ty_op;
       int64_t val   = 2;
       if (libcp_is_integer(ty) || ty->kind == TY_PTR)
@@ -2272,9 +1957,9 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       if (base->kind == TY_VOID)
         libcp_error_tok(ctx, node->tok, "dereferencing a void pointer");
       // 下标同样是一次解引用: struct/union 指向类型必须先布局, 否则
-      // codegen 会用 0 作为元素大小缩放索引. resolve_type 的指针规则
-      // 有意不碰目标类型.
-      resolve_type(ctx, base);
+      // codegen 会用 0 作为元素大小缩放索引. libcp_sema_resolve_type
+      // 的指针规则有意不碰目标类型.
+      libcp_sema_resolve_type(ctx, base);
       node->ty = base;
       return;
     }
@@ -2295,7 +1980,7 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       node->ty = node->lhs->ty->base;
       // 通过指针读取的 struct 或 union 从此按值使用 (`*p = x`, struct
       // 实参), 这要求其成员已放置; 指针规则有意不碰目标类型.
-      resolve_type(ctx, node->ty);
+      libcp_sema_resolve_type(ctx, node->ty);
       return;
     case ND_STMT_EXPR:
       if (stmt_expr_value) {
@@ -2332,7 +2017,7 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_CAST:
       // 解析器给出的显式 cast: 目标类型是 ty_op 中的记录, 操作数已被上面
       // 的递归定型. sema 自己构建的 cast 到达时已完全定型, 不会进入这里.
-      resolve_type(ctx, node->ty_op);
+      libcp_sema_resolve_type(ctx, node->ty_op);
       node->ty = node->ty_op;
       return;
     case ND_RETURN:
@@ -2443,7 +2128,7 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
   switch (node->kind) {
     case ND_TYPEDEF:
       resolve_type_exprs(ctx, node->ty);
-      resolve_type(ctx, node->ty);
+      libcp_sema_resolve_type(ctx, node->ty);
       return;
     case ND_ENUM_CONST:
       if (node->ty_op)
@@ -2473,7 +2158,7 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
       return;
     case ND_DECL: {
       resolve_type_exprs(ctx, node->ty_op);
-      resolve_type(ctx, node->ty_op);
+      libcp_sema_resolve_type(ctx, node->ty_op);
 
       if (node->decl.attr.is_static) {
         // 块作用域 static 变量以匿名名字存放在全局数据段, 但它的名字像
@@ -2481,13 +2166,14 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
         // 初始化器时在 `=` 处, 否则在声明位置.
         LibcpToken* anchor = node->decl.decl_init ? node->decl.decl_init->eq_tok : node->tok;
         check_declared_void(ctx, anchor, node->ty_op);
-        node->decl.var = new_anon_gvar(ctx, node->ty_op);
-        push_scope(ctx, libcp_get_ident(ctx, node->decl.name_tok))->var = node->decl.var;
+        node->decl.var = libcp_sema_new_anon_gvar(ctx, node->ty_op);
+        libcp_sema_push_scope(ctx, libcp_get_ident(ctx, node->decl.name_tok))->var = node->decl.var;
       } else {
-        node->decl.var = new_lvar(ctx,
-                                  libcp_get_ident(ctx, node->decl.name_tok),
-                                  named_type(ctx, node->ty_op, node->decl.name_tok));
-        int align      = attr_align(ctx, &node->decl.attr);
+        node->decl.var =
+            libcp_sema_new_lvar(ctx,
+                                libcp_get_ident(ctx, node->decl.name_tok),
+                                libcp_sema_named_type(ctx, node->ty_op, node->decl.name_tok));
+        int align = attr_align(ctx, &node->decl.attr);
         if (align)
           node->decl.var->align = align;
       }
@@ -2520,11 +2206,12 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
     case ND_GVAR_DECL: {
       // 全局声明记录: 声明对象, 记录链接属性与对齐, 并解析初始化器.
       resolve_type_exprs(ctx, node->ty_op);
-      resolve_type(ctx, node->ty_op);
+      libcp_sema_resolve_type(ctx, node->ty_op);
 
-      LibcpObj* var      = new_gvar(ctx,
-                                    libcp_get_ident(ctx, node->decl.name_tok),
-                                    named_type(ctx, node->ty_op, node->decl.name_tok));
+      LibcpObj* var =
+          libcp_sema_new_gvar(ctx,
+                              libcp_get_ident(ctx, node->decl.name_tok),
+                              libcp_sema_named_type(ctx, node->ty_op, node->decl.name_tok));
       var->is_definition = !node->decl.attr.is_extern;
       var->is_static     = node->decl.attr.is_static;
       var->is_tls        = node->decl.attr.is_tls;
@@ -2549,9 +2236,9 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
       // 隐藏变量在这里创建, 此时 resolve 上下文能判定字面量位于匿名
       // 全局对象还是栈上, 而且创建发生在遍历初始化器记录之前.
       resolve_type_exprs(ctx, node->ty_op);
-      resolve_type(ctx, node->ty_op);
-      node->decl.var =
-          resolving_body ? new_lvar(ctx, "", node->ty_op) : new_anon_gvar(ctx, node->ty_op);
+      libcp_sema_resolve_type(ctx, node->ty_op);
+      node->decl.var = resolving_body ? libcp_sema_new_lvar(ctx, "", node->ty_op) :
+                                        libcp_sema_new_anon_gvar(ctx, node->ty_op);
       resolve_init_record(ctx, node->decl.decl_init);
       if (node->decl.decl_init) {
         LibcpType* new_ty;
@@ -2564,7 +2251,7 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
     case ND_STRING: {
       // 字面量在这里, 就在其源码位置, 变成对其匿名全局对象的引用, 使
       // globals 链表保持单遍解析器产生的声明顺序.
-      LibcpObj* var  = new_string_literal(ctx, node->tok->str, node->tok->ty);
+      LibcpObj* var  = libcp_sema_new_string_literal(ctx, node->tok->str, node->tok->ty);
       node->kind     = ND_VAR;
       node->decl.var = var;
       node->ty       = var->ty;
@@ -2596,11 +2283,11 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
     case ND_IDENT:
       // 绑定名字 (变量, 函数或枚举常量), 把节点改写成 codegen 理解的
       // 形态.
-      bind_ident(ctx, node);
+      libcp_sema_bind_ident(ctx, node);
       return;
     case ND_CAST:
       resolve_type_exprs(ctx, node->ty_op);
-      resolve_type(ctx, node->ty_op);
+      libcp_sema_resolve_type(ctx, node->ty_op);
       break;
     case ND_SIZEOF:
     case ND_ALIGNOF:
@@ -2608,14 +2295,14 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
     case ND_GENERIC_ASSOC:
       if (node->ty_op) {
         resolve_type_exprs(ctx, node->ty_op);
-        resolve_type(ctx, node->ty_op);
+        libcp_sema_resolve_type(ctx, node->ty_op);
       }
       break;
     case ND_TYPES_COMPATIBLE:
       resolve_type_exprs(ctx, node->ty_op);
-      resolve_type(ctx, node->ty_op);
+      libcp_sema_resolve_type(ctx, node->ty_op);
       resolve_type_exprs(ctx, node->value.ty_op2);
-      resolve_type(ctx, node->value.ty_op2);
+      libcp_sema_resolve_type(ctx, node->value.ty_op2);
       break;
     default: break;
   }
@@ -2635,11 +2322,11 @@ static void resolve_chain(LibcpContext* ctx, LibcpNode* node) {
 static void resolve_function(LibcpContext* ctx, LibcpNode* node) {
   LibcpType* ty = node->ty_op;
   resolve_type_exprs(ctx, ty);
-  resolve_type(ctx, ty);
+  libcp_sema_resolve_type(ctx, ty);
 
   LibcpObj* fn   = declare_function(ctx,
                                     libcp_get_ident(ctx, node->decl.name_tok),
-                                    named_type(ctx, ty, node->decl.name_tok),
+                                    libcp_sema_named_type(ctx, ty, node->decl.name_tok),
                                     &node->decl.attr,
                                     node->tok,
                                     node->decl.body != NULL);
@@ -2651,8 +2338,8 @@ static void resolve_function(LibcpContext* ctx, LibcpNode* node) {
   fn->body = node->decl.body;
 
   // [GNU] 嵌套函数定义会从外层函数体的 resolve 过程中到达这里, 而
-  // begin_function 会从零开始局部变量链表 - 因此在外层函数上下文中
-  // 保存并在之后恢复, 这里与标注 pass (analyze_function) 都要做,
+  // libcp_sema_begin_function 会从零开始局部变量链表 - 因此在外层函数
+  // 上下文中保存并在之后恢复, 这里与标注 pass (analyze_function) 都要做,
   // 后者会读取 sema_fn 来完成返回转换. 标志同样因为这一到达路径而保存.
   LibcpObj* save_locals = locals;
   LibcpObj* save_fn     = sema_fn;
@@ -2662,9 +2349,9 @@ static void resolve_function(LibcpContext* ctx, LibcpNode* node) {
   resolving_body = true;
 
   enter_scope(ctx);
-  begin_function(ctx, fn, ty);
+  libcp_sema_begin_function(ctx, fn, ty);
   resolve_node(ctx, node->decl.body);
-  set_obj_locals(fn, locals);
+  libcp_sema_set_obj_locals(fn, locals);
   leave_scope(ctx);
 
   resolving_body = save_body;
@@ -2681,8 +2368,8 @@ static void splice_locals(LibcpContext* ctx, LibcpObj* fn) {
     LibcpObj* tail = pass2;
     while (tail->next)
       tail = tail->next;
-    tail->next = obj_locals(fn);
-    set_obj_locals(fn, pass2);
+    tail->next = libcp_sema_obj_locals(fn);
+    libcp_sema_set_obj_locals(fn, pass2);
   }
 }
 
@@ -2749,7 +2436,7 @@ static void analyze_function(LibcpContext* ctx, LibcpObj* fn) {
 LibcpObj* libcp_sema(LibcpContext* ctx, LibcpNode* toplevel) {
   ENTER_RET(ctx, NULL);
   sema_init(ctx);
-  declare_builtin_functions(ctx);
+  libcp_sema_declare_builtin_functions(ctx);
 
   for (LibcpNode* n = toplevel; n; n = n->next) {
     switch (n->kind) {

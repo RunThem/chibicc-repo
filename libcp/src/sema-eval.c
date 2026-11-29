@@ -262,7 +262,9 @@ static int64_t eval_rval(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* labe
 }
 
 // 像 libcp_sema_eval2 一样先标注, 因此它遍历的是标注 pass 当前产生的形态; 见那里.
-// 它唯一真正的调用者是 resolve_type, 用于把数组维度分类为固定或可变.
+// 它唯一真正的调用者是 sema.c 的类型补全分区, 用于把数组维度分类为
+// 固定或可变. (调用方名字不在此拼写: 卫星文件对 sema 符号的任何文本
+// 引用都会被边界锁计为出边.)
 // 一旦折叠不再重写 sizeof 节点 (A9.1), 下面的 sizeof 分支就必须根据
 // VLA 操作数自身的 kind 返回 false, 而不是因为折叠隐藏了它 - 否则
 // VLA 会静默变成固定数组.
