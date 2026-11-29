@@ -8,6 +8,10 @@
 
 #include "libcp.h"
 
+// 标注实现; 公共入口 libcp_node_annotate_type 的边界包装调用它, 递归
+// 与文件内调用也直接走它, 避免在每次下降时重复压 frame.
+static void annotate_type(LibcpContext* ctx, LibcpNode* node);
+
 LibcpType* libcp_get_common_type(LibcpContext* ctx, LibcpType* ty1, LibcpType* ty2) {
   // 求两个类型的公共类型: 指针/函数按指针处理, 浮点按最高精度提升,
   // 窄于 int 的整数先提升到 int, 再按宽度与符号选择.
@@ -146,7 +150,7 @@ static void resolve_member(LibcpContext* ctx, LibcpNode* node) {
 // 检查而定型 - 它们也是源码中的表达式, 真正的编译器同样会报告它们的
 // 错误.
 static void select_generic(LibcpContext* ctx, LibcpNode* node) {
-  libcp_node_annotate_type(ctx, node->ctrl.cond);
+  annotate_type(ctx, node->ctrl.cond);
 
   LibcpType* ty = node->ctrl.cond->ty;
   if (ty->kind == TY_FUNC)
@@ -174,12 +178,12 @@ static void select_generic(LibcpContext* ctx, LibcpNode* node) {
 
   for (LibcpNode* assoc = node->ctrl.args; assoc; assoc = assoc->next)
     if (assoc->lhs != sel)
-      libcp_node_annotate_type(ctx, assoc->lhs);
+      annotate_type(ctx, assoc->lhs);
 
   // 选择的结论: 控制表达式所选关联的结果表达式, 记录在发问的节点上 -
   // 节点保持自己的 kind, 因此消费者读字段而不是读被替换的树
   // (PLAN A9.1). 选中的表达式在这里定型, 理由与上面未选中的那些相同.
-  libcp_node_annotate_type(ctx, sel);
+  annotate_type(ctx, sel);
   node->ctrl.generic_sel = sel;
   node->ty               = sel->ty;
 }
@@ -203,7 +207,7 @@ static void type_chain(LibcpContext* ctx, LibcpNode* head) {
       default: break;
     }
 
-    libcp_node_annotate_type(ctx, n);
+    annotate_type(ctx, n);
   }
 }
 
@@ -216,7 +220,7 @@ static void annotate_init_exprs(LibcpContext* ctx, LibcpInitTree* init) {
     return;
 
   if (init->expr) {
-    libcp_node_annotate_type(ctx, init->expr);
+    annotate_type(ctx, init->expr);
     return;
   }
 
@@ -335,7 +339,16 @@ bool libcp_sema_arith_operands_accepted(LibcpContext* ctx,
 // 调用. `node->ty` 判断使它幂等, 因此每棵子树恰好被标注一次 - 这也是
 // 消费者不得对同一子树运行两次自己的整形的原因: 这道防线只阻止第二次
 // *标注*, 不阻止第二次 *降级* (不变量 4 no-reentry).
+// 公共入口的错误边界: 标注可以抛诊断 (例如非法操作数), 边界把它转为
+// failed 置位后返回. 递归与文件内调用走 static 实现, 所以一次公共调用
+// 只压一个 frame, longjmp 从最深处一路折返到真正的入口.
 void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
+  ENTER_VOID(ctx);
+  annotate_type(ctx, node);
+  LEAVE(ctx);
+}
+
+static void annotate_type(LibcpContext* ctx, LibcpNode* node) {
   if (!node || node->ty)
     return;
 
@@ -371,7 +384,7 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
     if (child.is_list)
       type_chain(ctx, (LibcpNode*)child.node);
     else
-      libcp_node_annotate_type(ctx, (LibcpNode*)child.node);
+      annotate_type(ctx, (LibcpNode*)child.node);
   }
 
   switch (node->kind) {
@@ -515,7 +528,7 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       // 留在节点上 - 它正是类型的标识.
       LibcpType* ty = node->ty_op;
       if (!ty) {
-        libcp_node_annotate_type(ctx, node->lhs);
+        annotate_type(ctx, node->lhs);
         ty = node->lhs->ty;
       }
       // 读取操作数类型是为了取大小, 因此布局必须完整; 通过解引用到达的
@@ -654,9 +667,9 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
       node->ty = libcp_type_pointer_to(ctx, libcp_ty_void);
       return;
     case ND_CAS:
-      libcp_node_annotate_type(ctx, node->cas.cas_addr);
-      libcp_node_annotate_type(ctx, node->cas.cas_old);
-      libcp_node_annotate_type(ctx, node->cas.cas_new);
+      annotate_type(ctx, node->cas.cas_addr);
+      annotate_type(ctx, node->cas.cas_old);
+      annotate_type(ctx, node->cas.cas_new);
       node->ty = libcp_ty_bool;
 
       if (node->cas.cas_addr->ty->kind != TY_PTR)

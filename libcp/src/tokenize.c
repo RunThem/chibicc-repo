@@ -29,8 +29,8 @@ static char* vformat(LibcpContext* ctx, const char* fmt, va_list ap) {
   return buf;
 }
 
-// 回退到最内层的公共入口栈帧; 没有这样的栈帧时 (驱动器在 cc1 之前的
-// 路径), 与以前一样直接退出.
+// 回退到最内层的公共入口栈帧. 没有这样的栈帧意味着调用方绕过了公共
+// 入口 (驱动器内部路径或漏配边界的 bug), 与以前一样直接退出.
 static noreturn void raise_error(LibcpContext* ctx) {
   if (ctx->jmp_top) {
     ctx->failed = true;

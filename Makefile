@@ -182,6 +182,7 @@ test: $(TESTS)
 	test/self-test.sh
 	test/outside.sh
 	LIBCP_LIB="$(CURDIR)/libcp.a" test/context-audit.sh --strict
+	test/boundary.sh --strict
 	test/sema-boundary.sh
 	$(MAKE) fmt-tool
 	test/fmt.sh ./chibicc ./fmt
@@ -205,6 +206,12 @@ check-library: $(CHECK_LIBS) libcp.pc
 # own. Run by test and available on its own.
 check-context: libcp.a
 	LIBCP_LIB="$(CURDIR)/libcp.a" test/context-audit.sh --strict
+
+# 错误边界闸门 (spec #77): 公共入口要么配 ENTER/LEAVE 边界, 要么在脚本
+# 白名单里带一行理由; 单出口; setjmp 与 exit( 的出现点被锁死; libcp/src
+# 禁 cleanup attribute (自举编译器会忽略它). --self-test 证明每条规则能红.
+check-boundary:
+	test/boundary.sh --strict
 
 # 风格闸门: 全部 tracked 文本文件不得含中文标点, HEAD 提交信息须为大写
 # 开头, 无结尾句号的纯 ASCII.
@@ -385,4 +392,4 @@ asm-diff:
 	@[ -n '$(BASE)' ] || { echo "asm-diff: BASE=<ref> required"; exit 2; }
 	@tools/asm-diff.sh '$(BASE)' $(SNAPSHOT_DATEFLAGS)
 
-.PHONY: all fmt-tool format test clean test-stage2 test-all test-thirdparty asm-diff check-library check-context check-style install docker-image docker-test docker-test-thirdparty docker-snapshot docker-snapshot-diff bench bench-tool
+.PHONY: all fmt-tool format test clean test-stage2 test-all test-thirdparty asm-diff check-library check-context check-boundary check-style install docker-image docker-test docker-test-thirdparty docker-snapshot docker-snapshot-diff bench bench-tool
