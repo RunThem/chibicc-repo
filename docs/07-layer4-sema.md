@@ -71,7 +71,7 @@
 - 记录编译期结论.
 - 标注初始化器表达式. 声明记录的初始化器不会被普通遍历到达, 所以单独走 `decl.init_resolved`.
 
-在标注之后, `analyze_function` 还调用 `check_control_flow` 做一次独立的检查: `break` / `continue` / `case` / `default` 的位置, `goto` / label 配对, 以及 `for` init 声明链中的同名重复声明. 这些检查不在 `libcp_node_annotate_type` 里.
+在标注之后, `libcp_sema_analyze_function` 还调用 `check_control_flow` 做一次独立的检查: `break` / `continue` / `case` / `default` 的位置, `goto` / label 配对, 以及 `for` init 声明链中的同名重复声明. 这些检查不在 `libcp_node_annotate_type` 里.
 
 两遍分开的原因是: 第一遍建立名字和类型, 第二遍才能定型. 例如 `a + b` 的类型取决于 `a` 和 `b` 的声明, 而声明可能写在后面.
 
@@ -339,7 +339,7 @@ LibcpObj *libcp_sema(LibcpContext *ctx, LibcpNode *toplevel) {
     case ND_FUNCDEF:
       resolve_function(ctx, n);
       if (n->decl.body)
-        analyze_function(ctx, n->decl.var);
+        libcp_sema_analyze_function(ctx, n->decl.var);
       break;
     default:
       unreachable();
@@ -420,7 +420,7 @@ void libcp_sema_bind_ident(LibcpContext *ctx, LibcpNode *node) {
 1. `resolve_function` 处理签名, 参数, 返回类型.
 2. 声明函数对象, 处理重声明.
 3. 建参数局部, 隐藏返回缓冲, `__va_area__`, `__alloca_size__`, `__func__`, `__FUNCTION__`.
-4. 有函数体时 `analyze_function`.
+4. 有函数体时 `libcp_sema_analyze_function`.
 
 `ND_TYPEDEF`: 只补全类型; typedef 名的作用域由解析器的 typedef 表维护, sema 不登记 typedef 名.
 
