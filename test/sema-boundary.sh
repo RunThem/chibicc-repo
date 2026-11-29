@@ -64,6 +64,8 @@ owners=(
   "libcp_sema_gvar_init_data sema-data.c"
   "libcp_sema_check_declared_void sema.c"
   "libcp_sema_analyze_function sema.c"
+# 工单 #75: 控制流检查入口随迁 sema-check.c.
+  "libcp_sema_check_control_flow sema-check.c"
 )
 
 # 卫星允许表: "卫星文件 允许符号...". 工单 #69: sema-eval.c 的唯一
@@ -77,6 +79,8 @@ satellites=(
   "sema-eval.c libcp_sema_arith_operands_accepted"
   "sema-init.c libcp_sema_eval libcp_sema_get_struct_member"
   "sema-data.c libcp_sema_eval libcp_sema_eval2 libcp_sema_eval_double"
+# 工单 #75: sema-check.c 是纯叶子, 允许集为空.
+  "sema-check.c"
 )
 
 # 1. 每个 owner 表符号的定义在 owner 文件, 且只在 owner 文件.

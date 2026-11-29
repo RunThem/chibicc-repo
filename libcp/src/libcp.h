@@ -207,6 +207,7 @@ LibcpVarScope* libcp_sema_push_scope(LibcpContext* ctx, char* name);
 // 块作用域声明不得声明 void 对象; 作用域分区 (常驻 sema.c), resolve
 // pass 与标注 pass (sema-annotate.c) 跨 TU 共用这一检查.
 void libcp_sema_check_declared_void(LibcpContext* ctx, LibcpToken* tok, LibcpType* ty);
+void libcp_sema_check_control_flow(LibcpContext* ctx, LibcpNode* body);
 LibcpObj* libcp_sema_new_gvar(LibcpContext* ctx, char* name, LibcpType* ty);
 LibcpObj* libcp_sema_new_lvar(LibcpContext* ctx, char* name, LibcpType* ty);
 LibcpType* libcp_sema_named_type(LibcpContext* ctx, LibcpType* ty, LibcpToken* name_tok);

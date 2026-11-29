@@ -350,13 +350,14 @@ libcp/
     cst.c            lossless CST 的建树, dump, verify
     dump.c           第 1 层 token 与第 3 层 AST 的只读 dump (公共入口)
     parse.c          递归下降解析器
-    sema.c           名字解析 (resolve pass), 作用域与声明, 全局扫描, 控制流检查
+    sema.c           名字解析 (resolve pass), 作用域与声明, 全局扫描
     sema-eval.c      常量求值器 (resolve 与标注 pass 及 `#if` 共用)
     sema-objects.c   对象创建, 绑定与节点构造的公共实现
     sema-type.c      类型补全与聚合布局
     sema-init.c      初始化器解析
     sema-data.c      全局数据序列化
     sema-annotate.c  标注 pass: 节点定型, 隐式转换, 接受性与左值检查, 成员解析与泛型选择
+    sema-check.c     独立一趟的控制流检查 (游离的跳转与未声明的标签)
     range.c          libcp_node_source_range: AST 子树锚点 token 范围
     type.c           类型构造器与谓词
     lib.c            facade, context, per-TU 分配, 诊断边界
