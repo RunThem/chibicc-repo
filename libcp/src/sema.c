@@ -5,7 +5,7 @@
 //
 // sema 对每个函数体做两趟遍历 (文件作用域下则逐条声明记录处理):
 //
-//  - resolve pass (resolve_node 及其同族函数) 从树结构推导作用域栈,
+//  - resolve pass (libcp_sema_resolve_node 及其同族函数) 从树结构推导作用域栈,
 //    声明解析器的声明记录所指称的对象, 绑定每个 ND_IDENT, 求值并注册
 //    枚举常量, 完成解析器留给后续处理的类型记录 (数组维度, typeof
 //    操作数, 对齐, 位域宽度, case 值), 并完成聚合类型的布局;
@@ -25,7 +25,8 @@
 // 常量表达式求值器 (libcp_sema_eval 及其同族) 位于 sema-eval.c, 两个
 // pass 都会使用它, 预处理器也通过 libcp_const_expr 用它处理 `#if`.
 // 对象创建与节点构造 (A 分区) 位于 sema-objects.c, 两个 pass 经它
-// 声明内建, 建立函数变量, 并整形调用.
+// 声明内建, 建立函数变量, 并整形调用. 类型补全与布局 (E 与 F 分区)
+// 位于 sema-type.c, resolve pass 经它补全类型记录并放置聚合成员.
 //
 // 少量类型层工具导出给自行构建节点的消费者 - libcp_node_annotate_type,
 // libcp_node_arith, usual_arith_conv, libcp_get_common_type,
@@ -34,18 +35,12 @@
 
 #include "libcp.h"
 
-static void layout_struct(LibcpContext* ctx, LibcpType* ty);
-static void layout_union(LibcpContext* ctx, LibcpType* ty);
 static void type_chain(LibcpContext* ctx, LibcpNode* head);
 static void check_control_flow(LibcpContext* ctx, LibcpNode* body);
 static void analyze_function(LibcpContext* ctx, LibcpObj* fn);
-static void resolve_node(LibcpContext* ctx, LibcpNode* node);
 static void resolve_chain(LibcpContext* ctx, LibcpNode* node);
 static void resolve_function(LibcpContext* ctx, LibcpNode* node);
-static void resolve_enum_records(LibcpContext* ctx, LibcpNode* recs);
-static void resolve_type_exprs(LibcpContext* ctx, LibcpType* ty);
 static void serialize_gvar(LibcpContext* ctx, LibcpNode* node);
-static int attr_align(LibcpContext* ctx, LibcpVarAttr* attr);
 static LibcpMember* get_struct_member(LibcpType* ty, LibcpToken* tok);
 
 // 为当前正在分析的函数创建的所有局部变量实例都累积到这个链表.
@@ -370,7 +365,7 @@ static void finalize_globals(LibcpContext* ctx) {
 // 显式值表达式以及枚举类型; 没有显式值的成员延续列表当前的递增值,
 // 与过去就地求值的做法完全一致. 每条记录都会被消费 (ty_op 清零),
 // 以便后续遍历跳过它.
-static void resolve_enum_records(LibcpContext* ctx, LibcpNode* recs) {
+void libcp_sema_resolve_enum_records(LibcpContext* ctx, LibcpNode* recs) {
   // 遍历在遇到第一条不是枚举常量的记录时停止: 在顶层链与块链上,
   // 这串记录之后是下一条声明记录, 那一条自带类型载荷.
   while (recs && recs->kind == ND_ENUM_CONST) {
@@ -386,7 +381,7 @@ static void resolve_enum_records(LibcpContext* ctx, LibcpNode* recs) {
     int64_t val = 0;
     while (recs && recs->kind == ND_ENUM_CONST && recs->ty_op == ety) {
       if (recs->lhs) {
-        resolve_node(ctx, recs->lhs);
+        libcp_sema_resolve_node(ctx, recs->lhs);
         val = libcp_sema_eval(ctx, recs->lhs);
       }
       if (val < INT32_MIN || val > INT32_MAX)
@@ -402,296 +397,6 @@ static void resolve_enum_records(LibcpContext* ctx, LibcpNode* recs) {
       recs              = recs->next;
     }
   }
-}
-
-// 完成解析器声明符层无法决定的类型记录. 它遍历声明符构建的类型, 使内层
-// 维度或操作数先于包住它的外层确定 - 与解析器自身递归的顺序一致.
-// 记录一旦被消费就清零, 因此再次调用没有代价.
-void libcp_sema_resolve_type(LibcpContext* ctx, LibcpType* ty) {
-  if (!ty)
-    return;
-
-  switch (ty->kind) {
-    case TY_PTR:
-      // 指针自身的布局独立: 大小与对齐不依赖目标类型, 而且 C 允许目标
-      // 类型保持不完整. 有意不从这里布局聚合目标: 那样会在拥有该指针的
-      // 聚合仍处于布局中途时放置目标, 而按值持有该聚合的目标会用它尚未
-      // 放置的成员来定大小; 改由使用点解析目标 (resolve_member,
-      // sizeof/alignof 操作数, 解引用). 数组或函数目标仍须确定: 它自带
-      // 元素大小以及待定的维度或参数类型.
-      if (ty->base && ty->base->kind != TY_STRUCT && ty->base->kind != TY_UNION)
-        libcp_sema_resolve_type(ctx, ty->base);
-      break;
-    case TY_VLA: libcp_sema_resolve_type(ctx, ty->base); break;
-    case TY_ARRAY:
-      libcp_sema_resolve_type(ctx, ty->base);
-      // 解析器在尚未布局的聚合之上构建的数组曾用占位值定大小;
-      // 元素类型已完整, 现在重新计算. (待定维度在下面重算.)
-      if (!ty->dim_len && ty->array_len >= 0) {
-        ty->size  = (ty->base->size < 0) ? -1 : ty->base->size * ty->array_len;
-        ty->align = ty->base->align;
-      }
-      break;
-    case TY_STRUCT:
-    case TY_UNION:
-      // 解析器记录成员链表; 放置成员是 sema 的工作, 在首次见到完整类型时
-      // 完成. 聚合自身的成员先于外层消费它们的大小而放置, 因为成员类型
-      // 先被解析.
-      //
-      // 仍在等待放置成员的完整定义大小为 0; 仅前向声明的类型大小为 -1,
-      // 没有可放置的成员. 后一种情况下标志保持置位, 以便稍后的定义
-      // 补全该 tag 时仍能获得布局.
-      if (ty->layout_pending && ty->size >= 0) {
-        ty->layout_pending = false;
-        if (ty->kind == TY_STRUCT)
-          layout_struct(ctx, ty);
-        else
-          layout_union(ctx, ty);
-      }
-      break;
-    case TY_FUNC:
-      // 参数声明说明符中定义的枚举常量附着在函数类型上; 它们在类型
-      // 完成时变为可见.
-      if (ty->spec_decls) {
-        resolve_enum_records(ctx, ty->spec_decls);
-        ty->spec_decls = NULL;
-      }
-      libcp_sema_resolve_type(ctx, ty->return_ty);
-      for (LibcpType* param = ty->params; param; param = param->next)
-        libcp_sema_resolve_type(ctx, param);
-      break;
-    default: break;
-  }
-
-  if (ty->align_expr) {
-    ty->align      = (int)libcp_sema_eval(ctx, ty->align_expr);
-    ty->align_expr = NULL;
-  }
-
-  if (ty->typeof_expr) {
-    LibcpNode* expr = ty->typeof_expr;
-    ty->typeof_expr = NULL;
-
-    // 操作数的类型填充这条记录, 而不是替换它: 解析器已经在其上构建了
-    // 声明符其余的类型, 而且已经附加到该记录上的参数名必须在替换后
-    // 保留 (F1).
-    libcp_node_annotate_type(ctx, expr);
-    libcp_sema_resolve_type(ctx, expr->ty);
-
-    LibcpToken* name     = ty->name;
-    LibcpToken* name_pos = ty->name_pos;
-    *ty                  = *expr->ty;
-    ty->name             = name;
-    ty->name_pos         = name_pos;
-  }
-
-  if (ty->dim_len) {
-    LibcpNode* dim = ty->dim_len;
-    ty->dim_len    = NULL;
-
-    // 不是常量表达式的维度 (与 VLA 的基础类型一样) 产生变长数组.
-    if (ty->base->kind == TY_VLA || !libcp_sema_is_const_expr(ctx, dim)) {
-      ty->kind    = TY_VLA;
-      ty->vla_len = dim;
-      ty->size    = 8;
-      ty->align   = 8;
-    } else {
-      ty->array_len = (int)libcp_sema_eval(ctx, dim);
-      ty->size      = ty->base->size * ty->array_len;
-      ty->align     = ty->base->align;
-    }
-  }
-}
-
-// 遍历类型的待定记录, 解析挂在它们上面的表达式节点 (数组维度, typeof
-// 操作数, 对齐, 位域宽度) 但不求值: 其中的名字被绑定, 其中的声明记录
-// (常量上下文中可以出现语句表达式) 被声明, 使 libcp_sema_resolve_type
-// 随后执行的求值面对完整的信息.
-static void resolve_type_exprs(LibcpContext* ctx, LibcpType* ty) {
-  if (!ty)
-    return;
-
-  switch (ty->kind) {
-    case TY_PTR:
-      // 指针的目标在使用点确定, 与 libcp_sema_resolve_type 的规则完全
-      // 一致. 在这里下钻到聚合目标会让其成员的维度在最早提及该指针的
-      // 那条声明的位置解析, 早于它们命名的常量进入作用域.
-      if (ty->base && ty->base->kind != TY_STRUCT && ty->base->kind != TY_UNION)
-        resolve_type_exprs(ctx, ty->base);
-      break;
-    case TY_VLA: resolve_type_exprs(ctx, ty->base); break;
-    case TY_ARRAY:
-      resolve_type_exprs(ctx, ty->base);
-      resolve_node(ctx, ty->dim_len);
-      break;
-    case TY_FUNC:
-      resolve_type_exprs(ctx, ty->return_ty);
-      for (LibcpType* param = ty->params; param; param = param->next)
-        resolve_type_exprs(ctx, param);
-      break;
-    case TY_STRUCT:
-    case TY_UNION:
-      // 布局会自行解析成员类型; 在这里遍历它们会在自引用成员上无限递归.
-      // 待定标志为递归设界, 与布局时的做法完全相同.
-      if (ty->layout_pending) {
-        ty->layout_pending = false;
-        for (LibcpMember* mem = ty->members; mem; mem = mem->next) {
-          resolve_type_exprs(ctx, mem->ty);
-          resolve_node(ctx, mem->width_expr);
-          resolve_node(ctx, mem->align_expr);
-          resolve_type_exprs(ctx, mem->align_ty);
-        }
-        ty->layout_pending = true;
-      }
-      break;
-    default: break;
-  }
-
-  resolve_node(ctx, ty->align_expr);
-  resolve_node(ctx, ty->typeof_expr);
-}
-
-// 声明的 `_Alignas` 所要求的对齐. 解析器记录两种形式: `_Alignas(type)`
-// 记录为类型, 在类型完整后读取其对齐; `_Alignas(expr)` 记录为待求值的
-// 常量表达式. 值会被缓存, 因为一条声明会声明多个对象, 每个对象都会问.
-static int attr_align(LibcpContext* ctx, LibcpVarAttr* attr) {
-  if (!attr)
-    return 0;
-  if (attr->align_expr) {
-    attr->align      = (int)libcp_sema_eval(ctx, attr->align_expr);
-    attr->align_expr = NULL;
-    return attr->align;
-  }
-  if (attr->align_ty) {
-    libcp_sema_resolve_type(ctx, attr->align_ty);
-    attr->align    = attr->align_ty->align;
-    attr->align_ty = NULL;
-    return attr->align;
-  }
-  return attr->align;
-}
-
-static int align_down(int n, int align) {
-  // 把 n 向下取整到 align 的倍数 (位域偏移按字节对齐时使用).
-  return libcp_align_to(n - align + 1, align);
-}
-
-// 在放置成员之前补全成员记录: 成员类型可能仍带有解析器的暂存内容
-// (维度, typeof 操作数), `_Alignas` 的各种形式也在这里确定. 末尾的
-// 不完整数组成员变成零大小的柔性数组成员.
-static void finalize_members(LibcpContext* ctx, LibcpType* ty) {
-  for (LibcpMember* mem = ty->members; mem; mem = mem->next) {
-    resolve_type_exprs(ctx, mem->ty);
-    libcp_sema_resolve_type(ctx, mem->ty);
-
-    if (mem->align_ty) {
-      libcp_sema_resolve_type(ctx, mem->align_ty);
-      mem->align    = mem->align_ty->align;
-      mem->align_ty = NULL;
-    }
-    if (mem->align_expr) {
-      mem->align      = (int)libcp_sema_eval(ctx, mem->align_expr);
-      mem->align_expr = NULL;
-    }
-    if (!mem->align)
-      mem->align = mem->ty->align;
-  }
-
-  // 若最后一个成员是不完整类型的数组, 它被称为 "柔性数组成员".
-  // 它的行为应等同于零大小数组.
-  LibcpMember* last = NULL;
-  for (LibcpMember* mem = ty->members; mem; mem = mem->next)
-    last = mem;
-  if (last && last->ty->kind == TY_ARRAY && last->ty->array_len < 0) {
-    last->ty        = libcp_array_of(ctx, last->ty->base, 0);
-    ty->is_flexible = true;
-  }
-}
-
-// 求值成员链表中记录的位域宽度表达式. 解析器记录未求值的宽度;
-// 布局是首次需要该值的地方.
-static void eval_bitfield_widths(LibcpContext* ctx, LibcpType* ty) {
-  for (LibcpMember* mem = ty->members; mem; mem = mem->next) {
-    if (mem->width_expr) {
-      // C11 6.7.2.1p4: 宽度是不超过成员类型位宽的非负整数常量表达式.
-      // 下面的掩码构建会按该值移位, 因此未检查的宽度既会引发 UB,
-      // 也会造成静默的错误编译.
-      if (!libcp_is_integer(mem->ty))
-        libcp_error_tok(ctx, mem->tok, "bit-field has non-integer type");
-
-      int64_t width = libcp_sema_eval(ctx, mem->width_expr);
-      if (width < 0)
-        libcp_error_tok(ctx, mem->width_expr->tok, "negative width in bit-field");
-      if (width > mem->ty->size * 8)
-        libcp_error_tok(ctx, mem->width_expr->tok, "width of bit-field exceeds its type");
-
-      mem->bit_width  = width;
-      mem->width_expr = NULL;
-    }
-  }
-}
-
-// 为 struct 的每个成员分配偏移, 并计算其大小与对齐. 解析器构建成员链表
-// (语法形状) 并标记完成; libcp_sema_resolve_type 在首次见到时调用这里,
-// 嵌套聚合按 resolve 顺序由内向外完成布局.
-static void layout_struct(LibcpContext* ctx, LibcpType* ty) {
-  // 类型上的 `aligned` 属性是解析器记录的常量表达式; 必须在计算偏移
-  // 之前确定.
-  libcp_sema_resolve_type(ctx, ty);
-
-  // 防御性检查: 不完整类型没有可放置的成员.
-  if (ty->size < 0)
-    return;
-
-  finalize_members(ctx, ty);
-  eval_bitfield_widths(ctx, ty);
-
-  int bits = 0;
-
-  for (LibcpMember* mem = ty->members; mem; mem = mem->next) {
-    if (mem->is_bitfield && mem->bit_width == 0) {
-      // 零宽匿名位域有特殊含义: 它只影响对齐.
-      bits = libcp_align_to(bits, mem->ty->size * 8);
-    } else if (mem->is_bitfield) {
-      int sz = mem->ty->size;
-      if (bits / (sz * 8) != (bits + mem->bit_width - 1) / (sz * 8))
-        bits = libcp_align_to(bits, sz * 8);
-
-      mem->offset     = align_down(bits / 8, sz);
-      mem->bit_offset = bits % (sz * 8);
-      bits += mem->bit_width;
-    } else {
-      if (!ty->is_packed)
-        bits = libcp_align_to(bits, mem->align * 8);
-      mem->offset = bits / 8;
-      bits += mem->ty->size * 8;
-    }
-
-    if (!ty->is_packed && ty->align < mem->align)
-      ty->align = mem->align;
-  }
-
-  ty->size = libcp_align_to(bits, ty->align * 8) / 8;
-}
-
-// union 不需要成员偏移 (它们全为零), 只需要成员大小的最大值与最大的
-// 成员对齐.
-static void layout_union(LibcpContext* ctx, LibcpType* ty) {
-  libcp_sema_resolve_type(ctx, ty);
-
-  if (ty->size < 0)
-    return;
-
-  finalize_members(ctx, ty);
-  eval_bitfield_widths(ctx, ty);
-
-  for (LibcpMember* mem = ty->members; mem; mem = mem->next) {
-    if (ty->align < mem->align)
-      ty->align = mem->align;
-    if (ty->size < mem->ty->size)
-      ty->size = mem->ty->size;
-  }
-  ty->size = libcp_align_to(ty->size, ty->align);
 }
 
 static LibcpInitTree* new_resolved_init(LibcpContext* ctx, LibcpType* ty, bool is_flexible) {
@@ -2092,12 +1797,12 @@ static void resolve_init_record(LibcpContext* ctx, LibcpInitializer* rec) {
     return;
 
   if (rec->kind == INIT_EXPR)
-    resolve_node(ctx, rec->expr);
+    libcp_sema_resolve_node(ctx, rec->expr);
 
   for (LibcpInitItem* it = rec->items; it; it = it->next) {
     for (LibcpInitDesig* d = it->desigs; d; d = d->next) {
-      resolve_node(ctx, d->begin);
-      resolve_node(ctx, d->end);
+      libcp_sema_resolve_node(ctx, d->begin);
+      libcp_sema_resolve_node(ctx, d->end);
     }
     resolve_init_record(ctx, it->init);
   }
@@ -2111,28 +1816,28 @@ static void resolve_children(LibcpContext* ctx, LibcpNode* node) {
     if (child.is_list)
       resolve_chain(ctx, (LibcpNode*)child.node);
     else
-      resolve_node(ctx, (LibcpNode*)child.node);
+      libcp_sema_resolve_node(ctx, (LibcpNode*)child.node);
   }
 }
 
-static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
+void libcp_sema_resolve_node(LibcpContext* ctx, LibcpNode* node) {
   if (!node)
     return;
 
   // 表达式上下文中的类型所定义的枚举常量, 在这个节点的位置变为可见.
   if (node->spec_decls) {
-    resolve_enum_records(ctx, node->spec_decls);
+    libcp_sema_resolve_enum_records(ctx, node->spec_decls);
     node->spec_decls = NULL;
   }
 
   switch (node->kind) {
     case ND_TYPEDEF:
-      resolve_type_exprs(ctx, node->ty);
+      libcp_sema_resolve_type_exprs(ctx, node->ty);
       libcp_sema_resolve_type(ctx, node->ty);
       return;
     case ND_ENUM_CONST:
       if (node->ty_op)
-        resolve_enum_records(ctx, node);
+        libcp_sema_resolve_enum_records(ctx, node);
       return;
     case ND_BLOCK:
       if (node->decl.is_scope_block)
@@ -2151,13 +1856,13 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
       // 也在该作用域内登记.
       enter_scope(ctx);
       resolve_chain(ctx, node->ctrl.init);
-      resolve_node(ctx, node->ctrl.cond);
-      resolve_node(ctx, node->ctrl.inc);
-      resolve_node(ctx, node->ctrl.then);
+      libcp_sema_resolve_node(ctx, node->ctrl.cond);
+      libcp_sema_resolve_node(ctx, node->ctrl.inc);
+      libcp_sema_resolve_node(ctx, node->ctrl.then);
       leave_scope(ctx);
       return;
     case ND_DECL: {
-      resolve_type_exprs(ctx, node->ty_op);
+      libcp_sema_resolve_type_exprs(ctx, node->ty_op);
       libcp_sema_resolve_type(ctx, node->ty_op);
 
       if (node->decl.attr.is_static) {
@@ -2173,7 +1878,7 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
             libcp_sema_new_lvar(ctx,
                                 libcp_get_ident(ctx, node->decl.name_tok),
                                 libcp_sema_named_type(ctx, node->ty_op, node->decl.name_tok));
-        int align = attr_align(ctx, &node->decl.attr);
+        int align = libcp_sema_attr_align(ctx, &node->decl.attr);
         if (align)
           node->decl.var->align = align;
       }
@@ -2205,7 +1910,7 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
     }
     case ND_GVAR_DECL: {
       // 全局声明记录: 声明对象, 记录链接属性与对齐, 并解析初始化器.
-      resolve_type_exprs(ctx, node->ty_op);
+      libcp_sema_resolve_type_exprs(ctx, node->ty_op);
       libcp_sema_resolve_type(ctx, node->ty_op);
 
       LibcpObj* var =
@@ -2215,7 +1920,7 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
       var->is_definition = !node->decl.attr.is_extern;
       var->is_static     = node->decl.attr.is_static;
       var->is_tls        = node->decl.attr.is_tls;
-      int align          = attr_align(ctx, &node->decl.attr);
+      int align          = libcp_sema_attr_align(ctx, &node->decl.attr);
       if (align)
         var->align = align;
       if (!node->decl.decl_init && !node->decl.attr.is_extern && !node->decl.attr.is_tls)
@@ -2235,7 +1940,7 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
     case ND_COMPOUND_LITERAL:
       // 隐藏变量在这里创建, 此时 resolve 上下文能判定字面量位于匿名
       // 全局对象还是栈上, 而且创建发生在遍历初始化器记录之前.
-      resolve_type_exprs(ctx, node->ty_op);
+      libcp_sema_resolve_type_exprs(ctx, node->ty_op);
       libcp_sema_resolve_type(ctx, node->ty_op);
       node->decl.var = resolving_body ? libcp_sema_new_lvar(ctx, "", node->ty_op) :
                                         libcp_sema_new_anon_gvar(ctx, node->ty_op);
@@ -2261,8 +1966,8 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
       // case 标签代表的值: 解析器记录未求值的操作数, 因为表达式是否
       // 为常量不是语法问题. 它们保留完整取值, 由 codegen 按控制表达式的
       // 宽度收窄. 范围检查的锚点在 `:` 处.
-      resolve_node(ctx, node->case_.begin_expr);
-      resolve_node(ctx, node->case_.end_expr);
+      libcp_sema_resolve_node(ctx, node->case_.begin_expr);
+      libcp_sema_resolve_node(ctx, node->case_.end_expr);
       if (node->case_.begin_expr) {
         long begin = libcp_sema_eval(ctx, node->case_.begin_expr);
         long end   = begin;
@@ -2278,7 +1983,7 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
         node->case_.begin_expr = NULL;
         node->case_.end_expr   = NULL;
       }
-      resolve_node(ctx, node->lhs);
+      libcp_sema_resolve_node(ctx, node->lhs);
       return;
     case ND_IDENT:
       // 绑定名字 (变量, 函数或枚举常量), 把节点改写成 codegen 理解的
@@ -2286,7 +1991,7 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
       libcp_sema_bind_ident(ctx, node);
       return;
     case ND_CAST:
-      resolve_type_exprs(ctx, node->ty_op);
+      libcp_sema_resolve_type_exprs(ctx, node->ty_op);
       libcp_sema_resolve_type(ctx, node->ty_op);
       break;
     case ND_SIZEOF:
@@ -2294,14 +1999,14 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
     case ND_REG_CLASS:
     case ND_GENERIC_ASSOC:
       if (node->ty_op) {
-        resolve_type_exprs(ctx, node->ty_op);
+        libcp_sema_resolve_type_exprs(ctx, node->ty_op);
         libcp_sema_resolve_type(ctx, node->ty_op);
       }
       break;
     case ND_TYPES_COMPATIBLE:
-      resolve_type_exprs(ctx, node->ty_op);
+      libcp_sema_resolve_type_exprs(ctx, node->ty_op);
       libcp_sema_resolve_type(ctx, node->ty_op);
-      resolve_type_exprs(ctx, node->value.ty_op2);
+      libcp_sema_resolve_type_exprs(ctx, node->value.ty_op2);
       libcp_sema_resolve_type(ctx, node->value.ty_op2);
       break;
     default: break;
@@ -2313,7 +2018,7 @@ static void resolve_node(LibcpContext* ctx, LibcpNode* node) {
 static void resolve_chain(LibcpContext* ctx, LibcpNode* node) {
   // 沿 next 链逐个解析节点.
   for (; node; node = node->next)
-    resolve_node(ctx, node);
+    libcp_sema_resolve_node(ctx, node);
 }
 
 // 声明记录所指的函数 (与先前的声明做检查), 然后解析其函数体: 先参数与
@@ -2321,7 +2026,7 @@ static void resolve_chain(LibcpContext* ctx, LibcpNode* node) {
 // 临时变量之前捕获; analyze_function 随后把这些临时变量拼接进来.
 static void resolve_function(LibcpContext* ctx, LibcpNode* node) {
   LibcpType* ty = node->ty_op;
-  resolve_type_exprs(ctx, ty);
+  libcp_sema_resolve_type_exprs(ctx, ty);
   libcp_sema_resolve_type(ctx, ty);
 
   LibcpObj* fn   = declare_function(ctx,
@@ -2350,7 +2055,7 @@ static void resolve_function(LibcpContext* ctx, LibcpNode* node) {
 
   enter_scope(ctx);
   libcp_sema_begin_function(ctx, fn, ty);
-  resolve_node(ctx, node->decl.body);
+  libcp_sema_resolve_node(ctx, node->decl.body);
   libcp_sema_set_obj_locals(fn, locals);
   leave_scope(ctx);
 
@@ -2441,9 +2146,9 @@ LibcpObj* libcp_sema(LibcpContext* ctx, LibcpNode* toplevel) {
   for (LibcpNode* n = toplevel; n; n = n->next) {
     switch (n->kind) {
       case ND_TYPEDEF:
-      case ND_ENUM_CONST: resolve_node(ctx, n); break;
+      case ND_ENUM_CONST: libcp_sema_resolve_node(ctx, n); break;
       case ND_GVAR_DECL:
-        resolve_node(ctx, n);
+        libcp_sema_resolve_node(ctx, n);
         serialize_gvar(ctx, n);
         break;
       case ND_FUNCDEF:

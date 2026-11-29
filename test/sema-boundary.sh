@@ -7,7 +7,7 @@
 #     libcp_sema_ 符号清单, 无出边记 `-`. 表外的引用一律红. 核心环
 #     (sema.c, sema-objects.c, sema-type.c, sema-annotate.c) 互调自由,
 #     不入允许表.
-# 两张表随工单逐票一行扩展, 本文件锁的是工单 #70 后的状态; 终态矩阵与
+# 两张表随工单逐票一行扩展, 本文件锁的是工单 #71 后的状态; 终态矩阵与
 # 命名约定见 docs/adr/0005-sema-tu-split.md.
 # 用法: test/sema-boundary.sh (由 make test 调用)
 set -euo pipefail
@@ -24,8 +24,10 @@ note() {
 # owner 表: "符号 定义文件". 工单 #69: 求值器四符号随迁 sema-eval.c;
 # 接受性谓词加前缀转 extern, 定义暂驻 sema.c, 工单 #74 翻转 owner.
 # 工单 #70: 对象构造 11 符号随迁 sema-objects.c; find_var 与 push_scope
-# 加前缀转 extern 暂驻 sema.c (作用域分区, 常驻), resolve_type 同样
-# 暂驻 sema.c, 工单 #71 翻转 owner.
+# 加前缀转 extern 暂驻 sema.c (作用域分区, 常驻).
+# 工单 #71: 类型补全三符号随迁 sema-type.c (resolve_type 自 #70 起暂驻
+# sema.c, 本票翻转 owner); resolve_node 与 resolve_enum_records 加前缀
+# 转 extern 暂驻 sema.c (常驻).
 owners=(
   "libcp_sema_eval sema-eval.c"
   "libcp_sema_eval2 sema-eval.c"
@@ -34,7 +36,8 @@ owners=(
   "libcp_sema_arith_operands_accepted sema.c"
   "libcp_sema_find_var sema.c"
   "libcp_sema_push_scope sema.c"
-  "libcp_sema_resolve_type sema.c"
+  "libcp_sema_resolve_node sema.c"
+  "libcp_sema_resolve_enum_records sema.c"
   "libcp_sema_new_gvar sema-objects.c"
   "libcp_sema_new_lvar sema-objects.c"
   "libcp_sema_named_type sema-objects.c"
@@ -46,6 +49,9 @@ owners=(
   "libcp_sema_lower_funcall sema-objects.c"
   "libcp_sema_obj_locals sema-objects.c"
   "libcp_sema_set_obj_locals sema-objects.c"
+  "libcp_sema_resolve_type sema-type.c"
+  "libcp_sema_resolve_type_exprs sema-type.c"
+  "libcp_sema_attr_align sema-type.c"
 )
 
 # 卫星允许表: "卫星文件 允许符号...". 工单 #69: sema-eval.c 的唯一
