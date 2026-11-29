@@ -275,7 +275,7 @@ struct libcp_init_tree {
 };
 ```
 
-它由第一遍的 `resolve_initializer` 建出, 处理:
+它由第一遍的 `libcp_sema_resolve_initializer` 建出, 处理:
 
 - 指示符求值.
 - 成员名绑定.

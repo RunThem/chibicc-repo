@@ -148,14 +148,14 @@ void libcp_sema_store_label_gotos(LibcpContext* ctx, LibcpObj* fn, LibcpNodeArra
 LibcpNodeArray* libcp_sema_label_gotos(LibcpContext* ctx, LibcpObj* fn);
 void libcp_sema_state_clear(LibcpContext* ctx);
 
-// sema.c, sema-eval.c, sema-objects.c 与 sema-type.c: 类型层工具,
-// 常量求值, 对象构造与类型补全
+// sema.c, sema-eval.c, sema-objects.c, sema-type.c 与 sema-init.c:
+// 类型层工具, 常量求值, 对象构造, 类型补全与初始化器解析
 //
 // 常量求值器 (libcp_sema_eval 及其同族与 libcp_const_expr) 已迁入
 // sema-eval.c, resolve 与标注两个 pass 及预处理器共用; 对象创建与
 // 节点构造 (A 分区) 已迁入 sema-objects.c; 类型补全与布局 (E 与
-// F 分区) 已迁入 sema-type.c; 其余类型层工具暂仍在 sema.c, 随后续
-// 工单再迁.
+// F 分区) 已迁入 sema-type.c; 初始化器解析 (G 分区) 已迁入
+// sema-init.c; 其余类型层工具暂仍在 sema.c, 随后续工单再迁.
 
 // 地址常量解析得到的目标. `name` 是序列化器现在就能写下的符号;
 // `node` 是 [GNU] 的 `&&label`, 它的 `.L` 名字由 codegen 稍后分配.
@@ -227,6 +227,20 @@ int libcp_sema_attr_align(LibcpContext* ctx, LibcpVarAttr* attr);
 // 并注册参数声明说明符中定义的枚举常量.
 void libcp_sema_resolve_node(LibcpContext* ctx, LibcpNode* node);
 void libcp_sema_resolve_enum_records(LibcpContext* ctx, LibcpNode* recs);
+
+// 初始化器解析 (sema-init.c, 工单 #72 从 sema.c 迁入) 的唯一入口:
+// resolve pass 对每条带初始化器的声明经它把花括号记录与指示符链
+// 解析成 LibcpInitTree; 柔性数组与柔性成员在这里定尺寸, *new_ty
+// 接收补全后的类型.
+LibcpInitTree* libcp_sema_resolve_initializer(LibcpContext* ctx,
+                                              LibcpInitializer* rec,
+                                              LibcpType* ty,
+                                              LibcpType** new_ty);
+
+// 按名字查找 struct 成员并下降进匿名成员. 标注 pass 的成员访问与
+// 初始化器解析的成员指示共用; 定义暂驻 sema.c, 工单 #74 随标注 pass
+// 迁入 sema-annotate.c 并翻转 owner.
+LibcpMember* libcp_sema_get_struct_member(LibcpType* ty, LibcpToken* tok);
 
 // 解析器的条件表达式入口 (parse.c), libcp_const_expr 用它读取要
 // 求值的表达式.

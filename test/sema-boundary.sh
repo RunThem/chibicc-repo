@@ -7,7 +7,7 @@
 #     libcp_sema_ 符号清单, 无出边记 `-`. 表外的引用一律红. 核心环
 #     (sema.c, sema-objects.c, sema-type.c, sema-annotate.c) 互调自由,
 #     不入允许表.
-# 两张表随工单逐票一行扩展, 本文件锁的是工单 #71 后的状态; 终态矩阵与
+# 两张表随工单逐票一行扩展, 本文件锁的是工单 #72 后的状态; 终态矩阵与
 # 命名约定见 docs/adr/0005-sema-tu-split.md.
 # 用法: test/sema-boundary.sh (由 make test 调用)
 set -euo pipefail
@@ -28,6 +28,8 @@ note() {
 # 工单 #71: 类型补全三符号随迁 sema-type.c (resolve_type 自 #70 起暂驻
 # sema.c, 本票翻转 owner); resolve_node 与 resolve_enum_records 加前缀
 # 转 extern 暂驻 sema.c (常驻).
+# 工单 #72: 初始化器解析入口随迁 sema-init.c; get_struct_member 加前缀
+# 转 extern 暂驻 sema.c (标注分区, 工单 #74 翻转 owner).
 owners=(
   "libcp_sema_eval sema-eval.c"
   "libcp_sema_eval2 sema-eval.c"
@@ -52,12 +54,17 @@ owners=(
   "libcp_sema_resolve_type sema-type.c"
   "libcp_sema_resolve_type_exprs sema-type.c"
   "libcp_sema_attr_align sema-type.c"
+  "libcp_sema_resolve_initializer sema-init.c"
+  "libcp_sema_get_struct_member sema.c"
 )
 
 # 卫星允许表: "卫星文件 允许符号...". 工单 #69: sema-eval.c 的唯一
 # libcp_sema_ 出边是接受性谓词 (按符号记录, owner 翻转后不变).
+# 工单 #72: sema-init.c 的出边是求值器入口与成员查找 (按符号记录,
+# 后者 owner 在 #74 翻转后允许集不变).
 satellites=(
   "sema-eval.c libcp_sema_arith_operands_accepted"
+  "sema-init.c libcp_sema_eval libcp_sema_get_struct_member"
 )
 
 # 1. 每个 owner 表符号的定义在 owner 文件, 且只在 owner 文件.
