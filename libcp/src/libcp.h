@@ -357,16 +357,20 @@ struct libcp_jmp_frame {
   jmp_buf buf;
 };
 
-// 公共入口的边界序言/尾声. 出错时 ENTER_RET 从所在函数返回 `fail`;
-// ENTER_VOID 与 ENTER_VOID_FREE 返回 void, 后者先归还一个 LIBCP_*
-// 指针. frame 属于当前 context; 不保存或恢复任何其他状态. lib.c 的
-// facade 入口以及直接使用公共名的阶段函数会使用它们
+// 公共入口的边界序言/尾声. 出错时最外层边界从所在函数返回: ENTER_RET
+// 返回 `fail`, ENTER_VOID 与 ENTER_VOID_FREE 返回 void (后者先归还一个
+// LIBCP_* 指针). 嵌套的公共入口不拦截错误: 内层边界弹掉自己的 frame 后
+// 继续向外交给外层边界, 因此错误总是从消费者发起调用的那层入口返回.
+// frame 属于当前 context; 不保存或恢复任何其他状态. lib.c 的 facade
+// 入口以及直接使用公共名的阶段函数会使用它们
 #define ENTER_RET(ctx, fail)                                                                       \
   LibcpJmpFrame _jf;                                                                               \
   _jf.prev       = (ctx)->jmp_top;                                                                 \
   (ctx)->jmp_top = &_jf;                                                                           \
   if (setjmp(_jf.buf)) {                                                                           \
     (ctx)->jmp_top = _jf.prev;                                                                     \
+    if (_jf.prev)                                                                                  \
+      longjmp(_jf.prev->buf, 1);                                                                   \
     return fail;                                                                                   \
   }
 
@@ -376,11 +380,14 @@ struct libcp_jmp_frame {
   (ctx)->jmp_top = &_jf;                                                                           \
   if (setjmp(_jf.buf)) {                                                                           \
     (ctx)->jmp_top = _jf.prev;                                                                     \
+    if (_jf.prev)                                                                                  \
+      longjmp(_jf.prev->buf, 1);                                                                   \
     return;                                                                                        \
   }
 
-// 与 ENTER_VOID 相同, 但失败时先归还一个 LIBCP_* 指针再返回. 清理只在
-// 错误折返到本 frame 时发生; 成功路径的所有权归调用方.
+// 与 ENTER_VOID 相同, 但失败时先归还一个 LIBCP_* 指针. 清理只在错误
+// 折返到本 frame 时发生; 成功路径的所有权归调用方. 嵌套时归还后继续
+// 外抛.
 #define ENTER_VOID_FREE(ctx, ptr)                                                                  \
   LibcpJmpFrame _jf;                                                                               \
   _jf.prev       = (ctx)->jmp_top;                                                                 \
@@ -388,6 +395,8 @@ struct libcp_jmp_frame {
   if (setjmp(_jf.buf)) {                                                                           \
     (ctx)->jmp_top = _jf.prev;                                                                     \
     LIBCP_FREE(ptr);                                                                               \
+    if (_jf.prev)                                                                                  \
+      longjmp(_jf.prev->buf, 1);                                                                   \
     return;                                                                                        \
   }
 

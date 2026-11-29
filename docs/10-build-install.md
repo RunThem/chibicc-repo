@@ -68,6 +68,7 @@ BENCH_CFLAGS=-std=c11 -O2 -g -fno-common -Wall -Wno-switch \
 | `test-thirdparty` | 本机真实项目构建(仅 x86-64 Linux) |
 | `check-library` | 公共面与打包闸门 |
 | `check-context` | 隐式上下文审计 |
+| `check-boundary` | 错误边界配对闸门 (公共入口覆盖与白名单, 单出口, setjmp / exit 出现点, 禁 cleanup attribute) |
 | `check-style` | 全部 tracked 文本文件的中文标点闸门与 HEAD 提交信息检查 |
 | `asm-diff` | 比较 `BASE=<ref>` 构建的 `chibicc` 与当前工作树构建的 `chibicc` 的 `-S` 产物 |
 | `install` | 安装头文件, 库, pkg-config 文件与 LICENSE |
@@ -228,6 +229,7 @@ make test-stage2
 | `test/self-test.sh` | 库内自测: hashmap / per-TU 分配 / sema 状态重置 |
 | `test/outside.sh` | 树外消费者: 只用临时公共头目录与归档, 完成一次整形与 x86-64 发射并走通诊断回调; 默认与 stage2 归档各跑一遍 |
 | `test/context-audit.sh` | 隐式 context 审计 (`--strict`, 由 `make test` 调用) |
+| `test/boundary.sh` | 错误边界配对: 公共入口覆盖与白名单, 单出口, setjmp / exit 出现点, 禁 cleanup attribute (`--strict` 由 `make test` 调用; `--self-test` 证明每条规则能红) |
 | `test/docs-links.sh` | 本地 markdown 链接与 AGENTS 章节引用 (由 `make test` 调用) |
 | `test/docs-facts.sh` | 当前矩阵文档的机械事实: 诊断 / AST / dump 计数, 公共头数量与版本, 安装布局, D7 数量 (文档专用, 由 `make test` 调用, 不进 `test-stage2`) |
 | `test/style.sh` | 全部 tracked 与 untracked 文本文件的中文标点与 HEAD 提交信息检查 (无 `.git` 时用 `find` 扫描并跳过提交检查) |
