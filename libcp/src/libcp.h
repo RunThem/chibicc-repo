@@ -350,15 +350,17 @@ typedef struct libcp_jmp_frame LibcpJmpFrame;
 typedef struct libcp_tu_alloc LibcpTuAlloc;
 
 // 错误边界: 每个公共入口压入一个, error_* 会 longjmp 到最内层 frame.
-// 驱动器在 codegen 周围也会压入一个.
+// 驱动器不压 frame (它的错误走 driver_error 报告后结束进程); 失败回退
+// 到 exit 只发生在公共入口漏配边界的 bug 路径上.
 struct libcp_jmp_frame {
   LibcpJmpFrame* prev;
   jmp_buf buf;
 };
 
 // 公共入口的边界序言/尾声. 出错时 ENTER_RET 从所在函数返回 `fail`;
-// ENTER_VOID 返回 void. frame 属于当前 context; 不保存或恢复任何其他
-// 状态. lib.c 的 facade 入口以及直接使用公共名的阶段函数会使用它们
+// ENTER_VOID 与 ENTER_VOID_FREE 返回 void, 后者先归还一个 LIBCP_*
+// 指针. frame 属于当前 context; 不保存或恢复任何其他状态. lib.c 的
+// facade 入口以及直接使用公共名的阶段函数会使用它们
 #define ENTER_RET(ctx, fail)                                                                       \
   LibcpJmpFrame _jf;                                                                               \
   _jf.prev       = (ctx)->jmp_top;                                                                 \
@@ -377,8 +379,21 @@ struct libcp_jmp_frame {
     return;                                                                                        \
   }
 
+// 与 ENTER_VOID 相同, 但失败时先归还一个 LIBCP_* 指针再返回. 清理只在
+// 错误折返到本 frame 时发生; 成功路径的所有权归调用方.
+#define ENTER_VOID_FREE(ctx, ptr)                                                                  \
+  LibcpJmpFrame _jf;                                                                               \
+  _jf.prev       = (ctx)->jmp_top;                                                                 \
+  (ctx)->jmp_top = &_jf;                                                                           \
+  if (setjmp(_jf.buf)) {                                                                           \
+    (ctx)->jmp_top = _jf.prev;                                                                     \
+    LIBCP_FREE(ptr);                                                                               \
+    return;                                                                                        \
+  }
+
 #define LEAVE(ctx)                                                                                 \
   do {                                                                                             \
+    assert((ctx)->jmp_top == &_jf);                                                                \
     (ctx)->jmp_top = _jf.prev;                                                                     \
   } while (0)
 
