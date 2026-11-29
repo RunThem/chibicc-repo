@@ -71,7 +71,7 @@
 - 记录编译期结论.
 - 标注初始化器表达式. 声明记录的初始化器不会被普通遍历到达, 所以单独走 `decl.init_resolved`.
 
-在标注之后, `analyze_function` 还调用 `check_control_flow` 做一次独立的检查: `break` / `continue` / `case` / `default` 的位置, `goto` / label 配对, 以及 `for` init 声明链中的同名重复声明. 这些检查不在 `libcp_node_annotate_type` 里.
+在标注之后, `libcp_sema_analyze_function` 还调用 `check_control_flow` 做一次独立的检查: `break` / `continue` / `case` / `default` 的位置, `goto` / label 配对, 以及 `for` init 声明链中的同名重复声明. 这些检查不在 `libcp_node_annotate_type` 里.
 
 两遍分开的原因是: 第一遍建立名字和类型, 第二遍才能定型. 例如 `a + b` 的类型取决于 `a` 和 `b` 的声明, 而声明可能写在后面.
 
@@ -120,11 +120,11 @@ case ND_SIZEOF:
 
 常量求值器包括:
 
-- `eval`: 整数常量表达式.
-- `eval2`: 带标签引用处理的版本.
+- `libcp_sema_eval`: 整数常量表达式.
+- `libcp_sema_eval2`: 带标签引用处理的版本.
 - `eval_rval`: 地址常量.
-- `eval_double`: 浮点常量.
-- `is_const_expr`: 判断是不是常量表达式.
+- `libcp_sema_eval_double`: 浮点常量.
+- `libcp_sema_is_const_expr`: 判断是不是常量表达式.
 - `libcp_const_expr`: 解析并求值, 供预处理器 `#if` 使用.
 
 用途:
@@ -223,7 +223,7 @@ struct libcp_obj {
 - 包含 `extern` 声明, 用 `is_definition` 区分.
 - 包含 `__func__` / `__FUNCTION__` 的匿名字符串对象.
 - **不包含** `alloca` 内建声明. 它单独登记在 context 里, 不在 `globals` 链上.
-- 链是创建顺序的逆序, 因为 `new_gvar` 前插. 消费者不应该依赖顺序.
+- 链是创建顺序的逆序, 因为 `libcp_sema_new_gvar` 前插. 消费者不应该依赖顺序.
 - 重复的暂定定义在 `finalize_globals` 里合并, 每个名字只留一个.
 
 消费者通常这样过滤:
@@ -257,7 +257,7 @@ for (LibcpObj *o = prog; o; o = o->next) {
 - `align_ty`, `align_expr`: `_Alignas`.
 - `next`, `tok`, `width_expr`.
 
-类型记录上的 `name_pos` 只在函数参数的 per-parameter 副本上填写; `name` 还会由 sema 的 `named_type` 写到非 VLA 的普通具名对象的类型副本上 (局部变量, 全局变量, 函数). VLA 记录是 codegen 用来索引运行时大小的身份, `named_type` 原样返回, 名字槽保持未设置; 块作用域 static 变量走匿名全局对象, 不经过 `named_type`. 共享类型单例不写名字. 要拿声明的名字, 用 `LibcpObj.name` 或 `LibcpNode.decl.name_tok`.
+类型记录上的 `name_pos` 只在函数参数的 per-parameter 副本上填写; `name` 还会由 sema 的 `libcp_sema_named_type` 写到非 VLA 的普通具名对象的类型副本上 (局部变量, 全局变量, 函数). VLA 记录是 codegen 用来索引运行时大小的身份, `libcp_sema_named_type` 原样返回, 名字槽保持未设置; 块作用域 static 变量走匿名全局对象, 不经过 `libcp_sema_named_type`. 共享类型单例不写名字. 要拿声明的名字, 用 `LibcpObj.name` 或 `LibcpNode.decl.name_tok`.
 
 ### 7.3.3 初始化树
 
@@ -275,7 +275,7 @@ struct libcp_init_tree {
 };
 ```
 
-它由第一遍的 `resolve_initializer` 建出, 处理:
+它由第一遍的 `libcp_sema_resolve_initializer` 建出, 处理:
 
 - 指示符求值.
 - 成员名绑定.
@@ -324,22 +324,22 @@ struct libcp_init_path {
 ```c
 LibcpObj *libcp_sema(LibcpContext *ctx, LibcpNode *toplevel) {
   sema_init(ctx);
-  declare_builtin_functions(ctx);
+  libcp_sema_declare_builtin_functions(ctx);
 
   for (LibcpNode *n = toplevel; n; n = n->next) {
     switch (n->kind) {
     case ND_TYPEDEF:
     case ND_ENUM_CONST:
-      resolve_node(ctx, n);
+      libcp_sema_resolve_node(ctx, n);
       break;
     case ND_GVAR_DECL:
-      resolve_node(ctx, n);
-      serialize_gvar(ctx, n);
+      libcp_sema_resolve_node(ctx, n);
+      libcp_sema_serialize_gvar(ctx, n);
       break;
     case ND_FUNCDEF:
       resolve_function(ctx, n);
       if (n->decl.body)
-        analyze_function(ctx, n->decl.var);
+        libcp_sema_analyze_function(ctx, n->decl.var);
       break;
     default:
       unreachable();
@@ -355,7 +355,7 @@ LibcpObj *libcp_sema(LibcpContext *ctx, LibcpNode *toplevel) {
 
 - 按源码顺序处理顶层记录, 所以后出现的引用能看到前面的声明.
 - 函数先 resolve 签名, 再分析函数体, 所以后面的记录能看到函数名.
-- 全局变量的初始化器在 resolve 时解析, 在 `serialize_gvar` 时写字节.
+- 全局变量的初始化器在 resolve 时解析, 在 `libcp_sema_serialize_gvar` 时写字节.
 
 ### 7.4.2 名字解析
 
@@ -366,14 +366,14 @@ LibcpObj *libcp_sema(LibcpContext *ctx, LibcpNode *toplevel) {
 - `ND_FOR`: 开作用域, init 声明和循环体共享.
 - 函数体: 开函数作用域, 参数先登记.
 
-`push_scope` / `find_var` 是 sema 自己的哈希表. 它同时存变量和枚举常量.
+`libcp_sema_push_scope` / `libcp_sema_find_var` 是 sema 自己的哈希表. 它同时存变量和枚举常量.
 
-`bind_ident` 处理 `ND_IDENT`:
+`libcp_sema_bind_ident` 处理 `ND_IDENT`:
 
 ```c
-static void bind_ident(LibcpContext *ctx, LibcpNode *node) {
+void libcp_sema_bind_ident(LibcpContext *ctx, LibcpNode *node) {
   LibcpToken *tok = node->tok;
-  LibcpVarScope *sc = find_var(ctx, tok);
+  LibcpVarScope *sc = libcp_sema_find_var(ctx, tok);
   LibcpObj *var = sc ? sc->var : NULL;
 
   if (var) {
@@ -403,7 +403,7 @@ static void bind_ident(LibcpContext *ctx, LibcpNode *node) {
 
 1. 补全 `ty_op`.
 2. 检查 `void` 变量.
-3. 建 `LibcpObj`: 普通局部用 `new_lvar`; static 用 `new_anon_gvar`.
+3. 建 `LibcpObj`: 普通局部用 `libcp_sema_new_lvar`; static 用 `libcp_sema_new_anon_gvar`.
 4. 把名字登记进当前作用域.
 5. 解析初始化器记录, 建 `decl.init_resolved`, 可能补全数组类型; 然后清空 `decl.decl_init`.
 6. 第二遍标注初始化器表达式.
@@ -413,26 +413,26 @@ static void bind_ident(LibcpContext *ctx, LibcpNode *node) {
 1. 补全 `ty_op`.
 2. 建 `LibcpObj`, 设置 `is_definition`, `is_static`, `is_tls`, `is_tentative`, `align`.
 3. 解析初始化器.
-4. `serialize_gvar` 写 `LibcpObj.init_data` 和 `LibcpObj.rel`.
+4. `libcp_sema_serialize_gvar` 写 `LibcpObj.init_data` 和 `LibcpObj.rel`.
 
 `ND_FUNCDEF`:
 
 1. `resolve_function` 处理签名, 参数, 返回类型.
 2. 声明函数对象, 处理重声明.
 3. 建参数局部, 隐藏返回缓冲, `__va_area__`, `__alloca_size__`, `__func__`, `__FUNCTION__`.
-4. 有函数体时 `analyze_function`.
+4. 有函数体时 `libcp_sema_analyze_function`.
 
 `ND_TYPEDEF`: 只补全类型; typedef 名的作用域由解析器的 typedef 表维护, sema 不登记 typedef 名.
 
-`ND_ENUM_CONST`: 求值, 登记名字. 枚举常量在表达式位置出现时, 记录在 `spec_decls` 里, 由 `resolve_enum_records` 处理.
+`ND_ENUM_CONST`: 求值, 登记名字. 枚举常量在表达式位置出现时, 记录在 `spec_decls` 里, 由 `libcp_sema_resolve_enum_records` 处理.
 
 ### 7.4.4 类型补全与布局
 
-`resolve_type` 按需补全:
+`libcp_sema_resolve_type` 按需补全:
 
 - 数组: 求 `dim_len`, 判断定长还是 VLA, 设置 `array_len` 和 `size`.
 - `typeof`: 标注 `typeof_expr`, 取类型.
-- 对齐: 求 `ty->align_expr`. `align_ty` 不在 `LibcpType` 上: 成员与变量属性的 `_Alignas(type)` 分别记录在 `LibcpMember.align_ty` 与 `LibcpVarAttr.align_ty`, 由 `finalize_members` 与 `attr_align` 消费.
+- 对齐: 求 `ty->align_expr`. `align_ty` 不在 `LibcpType` 上: 成员与变量属性的 `_Alignas(type)` 分别记录在 `LibcpMember.align_ty` 与 `LibcpVarAttr.align_ty`, 由 `finalize_members` 与 `libcp_sema_attr_align` 消费.
 - 结构体/联合: 如果 `layout_pending`, 调 `layout_struct` / `layout_union`.
 
 `layout_struct` 逐成员:
@@ -479,7 +479,7 @@ static void bind_ident(LibcpContext *ctx, LibcpNode *node) {
 
 ### 7.4.6 全局数据序列化
 
-`serialize_gvar` 把全局初始化器写成字节:
+`libcp_sema_serialize_gvar` 把全局初始化器写成字节:
 
 - 标量: 按类型宽度写.
 - 数组/结构体: 递归写.
@@ -487,7 +487,7 @@ static void bind_ident(LibcpContext *ctx, LibcpNode *node) {
 - `char *p = "abc"`: 指针类型, 写 0 并追加一条 `LibcpRelocation`, 标号指向字符串字面量的匿名全局.
 - 地址常量: 写 0, 并追加一条 `LibcpRelocation`.
 
-字符串字面量的匿名全局由 `new_string_literal` 在 resolve/标注阶段物化; 上面的两条路径分别消费该对象的内容与地址.
+字符串字面量的匿名全局由 `libcp_sema_new_string_literal` 在 resolve/标注阶段物化; 上面的两条路径分别消费该对象的内容与地址.
 
 重定位记录:
 

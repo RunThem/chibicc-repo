@@ -148,11 +148,118 @@ void libcp_sema_store_label_gotos(LibcpContext* ctx, LibcpObj* fn, LibcpNodeArra
 LibcpNodeArray* libcp_sema_label_gotos(LibcpContext* ctx, LibcpObj* fn);
 void libcp_sema_state_clear(LibcpContext* ctx);
 
-// sema.c: 常量求值与类型层工具
+// sema.c, sema-eval.c, sema-objects.c, sema-type.c, sema-init.c,
+// sema-data.c, sema-annotate.c 与 sema-check.c: 类型层工具, 常量求值,
+// 对象构造, 类型补全, 初始化器解析, 全局数据序列化, 标注 pass 与控制流检查
+//
+// 常量求值器 (libcp_sema_eval 及其同族与 libcp_const_expr) 已迁入
+// sema-eval.c, resolve 与标注两个 pass 及预处理器共用; 对象创建与
+// 节点构造 (A 分区) 已迁入 sema-objects.c; 类型补全与布局 (E 与
+// F 分区) 已迁入 sema-type.c; 初始化器解析 (G 分区) 已迁入
+// sema-init.c; 全局数据序列化 (H 分区) 已迁入 sema-data.c; 标注
+// pass (I 分区) 已迁入 sema-annotate.c; 控制流检查 (C 分区) 已迁入
+// sema-check.c; resolve pass 与作用域声明留在 sema.c.
+// 仍在 sema.c, 前者随工单 #75 迁入 sema-check.c.
+
+// 地址常量解析得到的目标. `name` 是序列化器现在就能写下的符号;
+// `node` 是 [GNU] 的 `&&label`, 它的 `.L` 名字由 codegen 稍后分配.
+// 求值器 (sema-eval.c) 与全局数据序列化 (sema-data.c) 共用.
+typedef struct {
+  char* name;
+  LibcpNode* node;
+} LibcpLabelRef;
 
 // 解析并求值常量表达式. 供预处理器处理 `#if` 时使用; 不属于下面的
 // parse/sema 流水线.
 int64_t libcp_const_expr(LibcpContext* ctx, LibcpToken** rest, LibcpToken* tok);
+
+// 常量求值器 (sema-eval.c) 的入口: eval 不关心地址常量指向的标签,
+// eval2 把它记录到 LibcpLabelRef 出参, eval_double 走浮点路径,
+// is_const_expr 只判定表达式是否为常量 (resolve pass 用它分类数组
+// 维度).
+int64_t libcp_sema_eval(LibcpContext* ctx, LibcpNode* node);
+int64_t libcp_sema_eval2(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* label);
+double libcp_sema_eval_double(LibcpContext* ctx, LibcpNode* node);
+bool libcp_sema_is_const_expr(LibcpContext* ctx, LibcpNode* node);
+
+// 标注 pass (sema-annotate.c) 的操作数可接受性谓词, 求值器的镜像
+// 检查共用同一结论.
+bool libcp_sema_arith_operands_accepted(LibcpContext* ctx,
+                                        LibcpNodeKind kind,
+                                        LibcpType* lt,
+                                        LibcpType* rt);
+
+// resolve pass 已声明的对象或枚举常量. 作用域分区 (sema.c) 与对象
+// 构造分区 (sema-objects.c) 经 find_var / push_scope 共用这个绑定槽;
+// 随 A 分区从 sema.c 迁入.
+typedef struct {
+  LibcpObj* var;
+  LibcpType* enum_ty;
+  int enum_val;
+} LibcpVarScope;
+
+// 对象创建, 绑定与调用整形 (sema-objects.c, 工单 #70 从 sema.c 迁入).
+// 其中 obj_locals / set_obj_locals 是 `fn->locals` 字段的跨 TU 访问器,
+// 把字段访问挡在速记宏之外 (模式说明见定义处). 两个入口的定义暂驻
+// sema.c: find_var 与 push_scope 属作用域分区 (常驻).
+LibcpVarScope* libcp_sema_find_var(LibcpContext* ctx, LibcpToken* tok);
+LibcpVarScope* libcp_sema_push_scope(LibcpContext* ctx, char* name);
+
+// 块作用域声明不得声明 void 对象; 作用域分区 (常驻 sema.c), resolve
+// pass 与标注 pass (sema-annotate.c) 跨 TU 共用这一检查.
+void libcp_sema_check_declared_void(LibcpContext* ctx, LibcpToken* tok, LibcpType* ty);
+void libcp_sema_check_control_flow(LibcpContext* ctx, LibcpNode* body);
+LibcpObj* libcp_sema_new_gvar(LibcpContext* ctx, char* name, LibcpType* ty);
+LibcpObj* libcp_sema_new_lvar(LibcpContext* ctx, char* name, LibcpType* ty);
+LibcpType* libcp_sema_named_type(LibcpContext* ctx, LibcpType* ty, LibcpToken* name_tok);
+LibcpObj* libcp_sema_new_anon_gvar(LibcpContext* ctx, LibcpType* ty);
+LibcpObj* libcp_sema_new_string_literal(LibcpContext* ctx, char* p, LibcpType* ty);
+void libcp_sema_bind_ident(LibcpContext* ctx, LibcpNode* node);
+void libcp_sema_begin_function(LibcpContext* ctx, LibcpObj* fn, LibcpType* ty);
+void libcp_sema_declare_builtin_functions(LibcpContext* ctx);
+void libcp_sema_lower_funcall(LibcpContext* ctx, LibcpNode* node, LibcpToken* tok);
+LibcpObj* libcp_sema_obj_locals(LibcpObj* fn);
+void libcp_sema_set_obj_locals(LibcpObj* fn, LibcpObj* v);
+
+// 类型补全与布局 (sema-type.c, 工单 #71 从 sema.c 迁入). resolve
+// pass 对每条声明先经 resolve_type_exprs 绑定类型记录上挂的表达式,
+// 再经 resolve_type 补全类型并放置聚合成员; attr_align 读取声明的
+// `_Alignas`.
+void libcp_sema_resolve_type(LibcpContext* ctx, LibcpType* ty);
+void libcp_sema_resolve_type_exprs(LibcpContext* ctx, LibcpType* ty);
+int libcp_sema_attr_align(LibcpContext* ctx, LibcpVarAttr* attr);
+
+// resolve pass 的入口与枚举常量记录的解析, 定义常驻 sema.c; 类型
+// 补全分区 (sema-type.c) 跨 TU 调用它们绑定类型记录上挂的表达式,
+// 并注册参数声明说明符中定义的枚举常量.
+void libcp_sema_resolve_node(LibcpContext* ctx, LibcpNode* node);
+void libcp_sema_resolve_enum_records(LibcpContext* ctx, LibcpNode* recs);
+
+// 对已解析的函数体运行标注 pass 与控制流检查并交接标签引用; 定义
+// 常驻 sema.c (resolve 家族), 标注 pass (sema-annotate.c) 遍历语句链
+// 时跨 TU 调用它分析 [GNU] 嵌套函数定义.
+void libcp_sema_analyze_function(LibcpContext* ctx, LibcpObj* fn);
+
+// 初始化器解析 (sema-init.c, 工单 #72 从 sema.c 迁入) 的唯一入口:
+// resolve pass 对每条带初始化器的声明经它把花括号记录与指示符链
+// 解析成 LibcpInitTree; 柔性数组与柔性成员在这里定尺寸, *new_ty
+// 接收补全后的类型.
+LibcpInitTree* libcp_sema_resolve_initializer(LibcpContext* ctx,
+                                              LibcpInitializer* rec,
+                                              LibcpType* ty,
+                                              LibcpType** new_ty);
+
+// 按名字查找 struct 成员并下降进匿名成员. 标注 pass (sema-annotate.c)
+// 的成员访问与初始化器解析的成员指示共用.
+LibcpMember* libcp_sema_get_struct_member(LibcpType* ty, LibcpToken* tok);
+
+// 全局数据序列化 (sema-data.c, 工单 #73 从 sema.c 迁入): 把已解析的
+// 初始化器树写成全局对象的 .data 数据镜像与重定位记录. resolve 与
+// 标注两个 pass 对 ND_GVAR_DECL 记录经 serialize_gvar 序列化; 标注
+// pass 对块作用域 static 与文件作用域复合字面量直接经 gvar_init_data
+// 序列化.
+void libcp_sema_serialize_gvar(LibcpContext* ctx, LibcpNode* node);
+void libcp_sema_gvar_init_data(LibcpContext* ctx, LibcpObj* var, LibcpInitTree* init);
 
 // 解析器的条件表达式入口 (parse.c), libcp_const_expr 用它读取要
 // 求值的表达式.
@@ -387,3 +494,24 @@ void* libcp_tu_calloc(LibcpContext* ctx, size_t count, size_t size);
 char* libcp_tu_strdup(LibcpContext* ctx, char* s);
 char* libcp_tu_strndup(LibcpContext* ctx, char* s, size_t n);
 void* libcp_tu_realloc(LibcpContext* ctx, void* old, size_t old_size, size_t new_size);
+
+// sema TU 专用: LIBCP_SEMA_IMPL 守卫宏区 (spec #67 / ADR 0005).
+//
+// 区内是 ctx 字段的速记宏, 形如 #define X (ctx->X), 宏拼写与字段同名,
+// 因而与公共头 (ast.h 的 LibcpNode 字段) 及 parse.c 的同名标识符撞名,
+// 只能守在这里: sema 的 TU 在 include 本头之前定义 LIBCP_SEMA_IMPL
+// 启用本区, 其余 TU 不定义它, 完全看不见这些宏. 逐票只收已迁 TU 实际
+// 用到的宏; 工单 #70 的 sema-objects.c 用到 locals 一组五个, 工单
+// #74 的 sema-annotate.c 另需 gotos (标签值收集), 其余 sema TU 仍以
+// 文件内 #define 自给, 随后续工单迁入. 把字段访问挡在宏外的访问器
+// 模式见 sema-objects.c 的 libcp_sema_obj_locals / libcp_sema_set_obj_locals.
+#ifdef LIBCP_SEMA_IMPL
+
+#  define locals         (ctx->locals)
+#  define globals        (ctx->globals)
+#  define sema_fn        (ctx->sema_fn)
+#  define builtin_alloca (ctx->builtin_alloca)
+#  define unique_name_id (ctx->unique_name_id)
+#  define gotos          (ctx->gotos)
+
+#endif

@@ -182,6 +182,7 @@ test: $(TESTS)
 	test/self-test.sh
 	test/outside.sh
 	LIBCP_LIB="$(CURDIR)/libcp.a" test/context-audit.sh --strict
+	test/sema-boundary.sh
 	$(MAKE) fmt-tool
 	test/fmt.sh ./chibicc ./fmt
 	$(MAKE) c2c
