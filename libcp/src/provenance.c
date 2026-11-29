@@ -169,12 +169,12 @@ static bool verify_chain(LibcpToken* tok) {
 
 // 校验流中每个携带 provenance 的 token 的展开链; 遇到第一处违规即返回 false.
 bool libcp_expansion_verify(LibcpContext* ctx, LibcpToken* tok) {
+  bool ok = true;
   ENTER_RET(ctx, false);
-  for (; tok->kind != TK_EOF; tok = tok->next)
-    if (libcp_token_provenance(tok) && !verify_chain(tok)) {
-      LEAVE(ctx);
-      return false;
-    }
+  // 单出口: "遇到第一处违规即停" 由循环条件收编, 边界内不得 return.
+  for (; ok && tok->kind != TK_EOF; tok = tok->next)
+    if (libcp_token_provenance(tok))
+      ok = verify_chain(tok);
   LEAVE(ctx);
-  return true;
+  return ok;
 }
