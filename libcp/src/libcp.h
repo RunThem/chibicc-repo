@@ -148,13 +148,14 @@ void libcp_sema_store_label_gotos(LibcpContext* ctx, LibcpObj* fn, LibcpNodeArra
 LibcpNodeArray* libcp_sema_label_gotos(LibcpContext* ctx, LibcpObj* fn);
 void libcp_sema_state_clear(LibcpContext* ctx);
 
-// sema.c, sema-eval.c 与 sema-objects.c: 类型层工具, 常量求值与
-// 对象构造
+// sema.c, sema-eval.c, sema-objects.c 与 sema-type.c: 类型层工具,
+// 常量求值, 对象构造与类型补全
 //
 // 常量求值器 (libcp_sema_eval 及其同族与 libcp_const_expr) 已迁入
 // sema-eval.c, resolve 与标注两个 pass 及预处理器共用; 对象创建与
-// 节点构造 (A 分区) 已迁入 sema-objects.c; 其余类型层工具暂仍在
-// sema.c, 随后续工单再迁.
+// 节点构造 (A 分区) 已迁入 sema-objects.c; 类型补全与布局 (E 与
+// F 分区) 已迁入 sema-type.c; 其余类型层工具暂仍在 sema.c, 随后续
+// 工单再迁.
 
 // 地址常量解析得到的目标. `name` 是序列化器现在就能写下的符号;
 // `node` 是 [GNU] 的 `&&label`, 它的 `.L` 名字由 codegen 稍后分配.
@@ -197,12 +198,10 @@ typedef struct {
 
 // 对象创建, 绑定与调用整形 (sema-objects.c, 工单 #70 从 sema.c 迁入).
 // 其中 obj_locals / set_obj_locals 是 `fn->locals` 字段的跨 TU 访问器,
-// 把字段访问挡在速记宏之外 (模式说明见定义处). 三个入口的定义暂驻
-// sema.c: find_var 与 push_scope 属作用域分区 (常驻), resolve_type 属
-// 类型补全分区 (工单 #71 翻转 owner).
+// 把字段访问挡在速记宏之外 (模式说明见定义处). 两个入口的定义暂驻
+// sema.c: find_var 与 push_scope 属作用域分区 (常驻).
 LibcpVarScope* libcp_sema_find_var(LibcpContext* ctx, LibcpToken* tok);
 LibcpVarScope* libcp_sema_push_scope(LibcpContext* ctx, char* name);
-void libcp_sema_resolve_type(LibcpContext* ctx, LibcpType* ty);
 LibcpObj* libcp_sema_new_gvar(LibcpContext* ctx, char* name, LibcpType* ty);
 LibcpObj* libcp_sema_new_lvar(LibcpContext* ctx, char* name, LibcpType* ty);
 LibcpType* libcp_sema_named_type(LibcpContext* ctx, LibcpType* ty, LibcpToken* name_tok);
@@ -214,6 +213,20 @@ void libcp_sema_declare_builtin_functions(LibcpContext* ctx);
 void libcp_sema_lower_funcall(LibcpContext* ctx, LibcpNode* node, LibcpToken* tok);
 LibcpObj* libcp_sema_obj_locals(LibcpObj* fn);
 void libcp_sema_set_obj_locals(LibcpObj* fn, LibcpObj* v);
+
+// 类型补全与布局 (sema-type.c, 工单 #71 从 sema.c 迁入). resolve
+// pass 对每条声明先经 resolve_type_exprs 绑定类型记录上挂的表达式,
+// 再经 resolve_type 补全类型并放置聚合成员; attr_align 读取声明的
+// `_Alignas`.
+void libcp_sema_resolve_type(LibcpContext* ctx, LibcpType* ty);
+void libcp_sema_resolve_type_exprs(LibcpContext* ctx, LibcpType* ty);
+int libcp_sema_attr_align(LibcpContext* ctx, LibcpVarAttr* attr);
+
+// resolve pass 的入口与枚举常量记录的解析, 定义常驻 sema.c; 类型
+// 补全分区 (sema-type.c) 跨 TU 调用它们绑定类型记录上挂的表达式,
+// 并注册参数声明说明符中定义的枚举常量.
+void libcp_sema_resolve_node(LibcpContext* ctx, LibcpNode* node);
+void libcp_sema_resolve_enum_records(LibcpContext* ctx, LibcpNode* recs);
 
 // 解析器的条件表达式入口 (parse.c), libcp_const_expr 用它读取要
 // 求值的表达式.

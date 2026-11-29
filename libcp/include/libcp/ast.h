@@ -223,7 +223,7 @@ struct libcp_type {
   // 数组
   int array_len;
 
-  // 记录解析器 declarator 层留给 sema 完成的内容 (见 resolve_type):
+  // 记录解析器 declarator 层留给 sema 完成的内容 (见 libcp_sema_resolve_type):
   // 尚未求值的数组维度表达式, 因此长度以及定长/变长问题都不在解析器中
   // 回答; 尚未标注类型的 `typeof(expr)` 操作数; 以及 `aligned` 属性的
   // 参数. 每一项在被消费后清空.
@@ -239,8 +239,8 @@ struct libcp_type {
   LibcpMember* members;
   bool is_flexible;
   bool is_packed;
-  // 成员链表已完整, 但 sema 尚未放置成员; resolve_type 在第一次看到时
-  // 布局该类型 (不完整的向前声明类型不会携带此标志).
+  // 成员链表已完整, 但 sema 尚未放置成员; 第一次被 libcp_sema_resolve_type
+  // 看到时布局该类型 (不完整的向前声明类型不会携带此标志).
   bool layout_pending;
 
   // 函数类型

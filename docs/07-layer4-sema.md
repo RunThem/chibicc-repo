@@ -330,10 +330,10 @@ LibcpObj *libcp_sema(LibcpContext *ctx, LibcpNode *toplevel) {
     switch (n->kind) {
     case ND_TYPEDEF:
     case ND_ENUM_CONST:
-      resolve_node(ctx, n);
+      libcp_sema_resolve_node(ctx, n);
       break;
     case ND_GVAR_DECL:
-      resolve_node(ctx, n);
+      libcp_sema_resolve_node(ctx, n);
       serialize_gvar(ctx, n);
       break;
     case ND_FUNCDEF:
@@ -424,7 +424,7 @@ void libcp_sema_bind_ident(LibcpContext *ctx, LibcpNode *node) {
 
 `ND_TYPEDEF`: 只补全类型; typedef 名的作用域由解析器的 typedef 表维护, sema 不登记 typedef 名.
 
-`ND_ENUM_CONST`: 求值, 登记名字. 枚举常量在表达式位置出现时, 记录在 `spec_decls` 里, 由 `resolve_enum_records` 处理.
+`ND_ENUM_CONST`: 求值, 登记名字. 枚举常量在表达式位置出现时, 记录在 `spec_decls` 里, 由 `libcp_sema_resolve_enum_records` 处理.
 
 ### 7.4.4 类型补全与布局
 
@@ -432,7 +432,7 @@ void libcp_sema_bind_ident(LibcpContext *ctx, LibcpNode *node) {
 
 - 数组: 求 `dim_len`, 判断定长还是 VLA, 设置 `array_len` 和 `size`.
 - `typeof`: 标注 `typeof_expr`, 取类型.
-- 对齐: 求 `ty->align_expr`. `align_ty` 不在 `LibcpType` 上: 成员与变量属性的 `_Alignas(type)` 分别记录在 `LibcpMember.align_ty` 与 `LibcpVarAttr.align_ty`, 由 `finalize_members` 与 `attr_align` 消费.
+- 对齐: 求 `ty->align_expr`. `align_ty` 不在 `LibcpType` 上: 成员与变量属性的 `_Alignas(type)` 分别记录在 `LibcpMember.align_ty` 与 `LibcpVarAttr.align_ty`, 由 `finalize_members` 与 `libcp_sema_attr_align` 消费.
 - 结构体/联合: 如果 `layout_pending`, 调 `layout_struct` / `layout_union`.
 
 `layout_struct` 逐成员:
