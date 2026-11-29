@@ -1,43 +1,22 @@
-// 第 4 层 sema: 名字解析, 类型检查与标注, 常量求值, 布局与语义结论.
-// 作用于 parse.c 构建的忠实语法树, 为 codegen 提供已标注的语义树.
+// 第 4 层 sema 的核心 TU: libcp_sema 入口, resolve pass, 作用域与声明,
+// 全局扫描与 sema 状态. 作用于 parse.c 构建的忠实语法树, 为 codegen
+// 提供已标注的语义树. 两趟遍历 (resolve 与标注) 的设计, 结论记录与
+// 第 5 层的分界见 docs/07-layer4-sema.md; 本层按 internal boundary 切成
+// 8 个 TU 的决策与依赖纪律见 ADR 0005 与 test/sema-boundary.sh.
 //
-// 本文件承载作用于 parse.c 构建的忠实语法树之上的语义分析 pass.
-//
-// sema 对每个函数体做两趟遍历 (文件作用域下则逐条声明记录处理):
-//
-//  - resolve pass (libcp_sema_resolve_node 及其同族函数) 从树结构推导作用域栈,
-//    声明解析器的声明记录所指称的对象, 绑定每个 ND_IDENT, 求值并注册
-//    枚举常量, 完成解析器留给后续处理的类型记录 (数组维度, typeof
-//    操作数, 对齐, 位域宽度, case 值), 并完成聚合类型的布局;
-//
-//  - 标注 pass (libcp_node_annotate_type 与 type_chain) 为每个节点定型, 插入标准
-//    要求的隐式转换, 运行需要已定型树的检查, 把编译期结论记录到节点上
-//    (sizeof 值, 泛型选择, 类型内建), 并物化语言规定存在的对象 (字符串
-//    字面量的匿名全局对象, 复合字面量的隐藏对象, 块作用域 static 的
-//    数据镜像). 它不改写任何树形: 旧代码称为降级的一切 - 指针缩放,
-//    复合赋值与自增自减的往返, 调用, 下标, 成员, 字符串, VLA, 初始化器
-//    与声明的整形 - 都是 codegen 的 shaping pass (codegen-direct 路线).
-//    控制流检查 (游离的 break/continue/case/default,
-//    未声明的标签) 作为独立的一趟遍历运行; 标签分配以及这些检查过去
-//    附带的控制流改写属于 shaping pass, 每个函数为配对检查收集的
-//    goto 与标签值引用通过 LibcpObj.label_gotos 移交.
-//
-// 常量表达式求值器 (libcp_sema_eval 及其同族) 位于 sema-eval.c, 两个
-// pass 都会使用它, 预处理器也通过 libcp_const_expr 用它处理 `#if`.
-// 对象创建与节点构造 (A 分区) 位于 sema-objects.c, 两个 pass 经它
-// 声明内建, 建立函数变量, 并整形调用. 类型补全与布局 (E 与 F 分区)
-// 位于 sema-type.c, resolve pass 经它补全类型记录并放置聚合成员.
-// 初始化器解析 (G 分区) 位于 sema-init.c, resolve pass 经
-// libcp_sema_resolve_initializer 把花括号记录与指示符链解析成
-// 初始化树. 全局数据序列化 (H 分区) 位于 sema-data.c, 两个 pass 经
-// libcp_sema_serialize_gvar 与 libcp_sema_gvar_init_data 把已解析的
-// 初始化器树写成 .data 数据镜像与重定位记录. 标注 pass (I 分区) 位于
-// sema-annotate.c, resolve pass 解析完函数体后经 libcp_sema_analyze_function
-// 交接, 由它为每个节点定型并运行接受性与左值检查; 控制流检查仍在本
-// 文件, 随工单 #75 迁入 sema-check.c.
+// 层地图:
+//  - sema.c (本文件): libcp_sema 入口, resolve pass, 作用域与声明,
+//    全局扫描, sema 状态与 label_gotos API;
+//  - sema-objects.c: 对象创建, 绑定与节点构造的公共实现;
+//  - sema-type.c: 类型补全与聚合布局;
+//  - sema-init.c: 初始化器解析;
+//  - sema-data.c: 全局数据序列化;
+//  - sema-annotate.c: 标注 pass, 接受性与左值检查, 成员解析与泛型选择;
+//  - sema-eval.c: 常量求值器 (resolve 与标注 pass 及 `#if` 共用);
+//  - sema-check.c: 独立一趟的控制流检查.
 //
 // 少量类型层工具导出给自行构建节点的消费者 - libcp_node_annotate_type,
-// libcp_node_arith, usual_arith_conv, libcp_get_common_type,
+// libcp_node_arith, libcp_usual_arith_conv, libcp_get_common_type,
 // libcp_node_cast 以及节点构造函数 (见 libcp.h). 消费者从 sema 层获得
 // 转换, 而不是重新实现它们; 它提供的是形状, 不是语义.
 

@@ -149,15 +149,16 @@ LibcpNodeArray* libcp_sema_label_gotos(LibcpContext* ctx, LibcpObj* fn);
 void libcp_sema_state_clear(LibcpContext* ctx);
 
 // sema.c, sema-eval.c, sema-objects.c, sema-type.c, sema-init.c,
-// sema-data.c 与 sema-annotate.c: 类型层工具, 常量求值, 对象构造,
-// 类型补全, 初始化器解析, 全局数据序列化与标注 pass
+// sema-data.c, sema-annotate.c 与 sema-check.c: 类型层工具, 常量求值,
+// 对象构造, 类型补全, 初始化器解析, 全局数据序列化, 标注 pass 与控制流检查
 //
 // 常量求值器 (libcp_sema_eval 及其同族与 libcp_const_expr) 已迁入
 // sema-eval.c, resolve 与标注两个 pass 及预处理器共用; 对象创建与
 // 节点构造 (A 分区) 已迁入 sema-objects.c; 类型补全与布局 (E 与
 // F 分区) 已迁入 sema-type.c; 初始化器解析 (G 分区) 已迁入
 // sema-init.c; 全局数据序列化 (H 分区) 已迁入 sema-data.c; 标注
-// pass (I 分区) 已迁入 sema-annotate.c; 控制流检查与 resolve pass
+// pass (I 分区) 已迁入 sema-annotate.c; 控制流检查 (C 分区) 已迁入
+// sema-check.c; resolve pass 与作用域声明留在 sema.c.
 // 仍在 sema.c, 前者随工单 #75 迁入 sema-check.c.
 
 // 地址常量解析得到的目标. `name` 是序列化器现在就能写下的符号;
