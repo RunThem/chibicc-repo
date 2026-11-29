@@ -120,11 +120,11 @@ case ND_SIZEOF:
 
 常量求值器包括:
 
-- `eval`: 整数常量表达式.
-- `eval2`: 带标签引用处理的版本.
+- `libcp_sema_eval`: 整数常量表达式.
+- `libcp_sema_eval2`: 带标签引用处理的版本.
 - `eval_rval`: 地址常量.
-- `eval_double`: 浮点常量.
-- `is_const_expr`: 判断是不是常量表达式.
+- `libcp_sema_eval_double`: 浮点常量.
+- `libcp_sema_is_const_expr`: 判断是不是常量表达式.
 - `libcp_const_expr`: 解析并求值, 供预处理器 `#if` 使用.
 
 用途:

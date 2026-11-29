@@ -148,11 +148,41 @@ void libcp_sema_store_label_gotos(LibcpContext* ctx, LibcpObj* fn, LibcpNodeArra
 LibcpNodeArray* libcp_sema_label_gotos(LibcpContext* ctx, LibcpObj* fn);
 void libcp_sema_state_clear(LibcpContext* ctx);
 
-// sema.c: 常量求值与类型层工具
+// sema.c 与 sema-eval.c: 类型层工具与常量求值
+//
+// 常量求值器 (libcp_sema_eval 及其同族与 libcp_const_expr) 已迁入
+// sema-eval.c, resolve 与标注两个 pass 及预处理器共用; 其余类型层
+// 工具暂仍在 sema.c, 随后续工单再迁.
+
+// 地址常量解析得到的目标. `name` 是序列化器现在就能写下的符号;
+// `node` 是 [GNU] 的 `&&label`, 它的 `.L` 名字由 codegen 稍后分配.
+// 求值器 (sema-eval.c) 与全局数据序列化共用; 序列化暂仍在 sema.c,
+// 工单 #73 迁入 sema-data.c 后继续消费.
+typedef struct {
+  char* name;
+  LibcpNode* node;
+} LibcpLabelRef;
 
 // 解析并求值常量表达式. 供预处理器处理 `#if` 时使用; 不属于下面的
 // parse/sema 流水线.
 int64_t libcp_const_expr(LibcpContext* ctx, LibcpToken** rest, LibcpToken* tok);
+
+// 常量求值器 (sema-eval.c) 的入口: eval 不关心地址常量指向的标签,
+// eval2 把它记录到 LibcpLabelRef 出参, eval_double 走浮点路径,
+// is_const_expr 只判定表达式是否为常量 (resolve pass 用它分类数组
+// 维度).
+int64_t libcp_sema_eval(LibcpContext* ctx, LibcpNode* node);
+int64_t libcp_sema_eval2(LibcpContext* ctx, LibcpNode* node, LibcpLabelRef* label);
+double libcp_sema_eval_double(LibcpContext* ctx, LibcpNode* node);
+bool libcp_sema_is_const_expr(LibcpContext* ctx, LibcpNode* node);
+
+// 标注 pass 的操作数可接受性谓词, 求值器的镜像检查共用同一结论.
+// 定义暂驻 sema.c, 工单 #74 随标注 pass 迁入 sema-annotate.c 并
+// 翻转 owner.
+bool libcp_sema_arith_operands_accepted(LibcpContext* ctx,
+                                        LibcpNodeKind kind,
+                                        LibcpType* lt,
+                                        LibcpType* rt);
 
 // 解析器的条件表达式入口 (parse.c), libcp_const_expr 用它读取要
 // 求值的表达式.
@@ -387,3 +417,16 @@ void* libcp_tu_calloc(LibcpContext* ctx, size_t count, size_t size);
 char* libcp_tu_strdup(LibcpContext* ctx, char* s);
 char* libcp_tu_strndup(LibcpContext* ctx, char* s, size_t n);
 void* libcp_tu_realloc(LibcpContext* ctx, void* old, size_t old_size, size_t new_size);
+
+// sema TU 专用: LIBCP_SEMA_IMPL 守卫宏区 (spec #67 / ADR 0005).
+//
+// 区内是 ctx 字段的速记宏, 形如 #define X (ctx->X), 宏拼写与字段同名,
+// 因而与公共头 (ast.h 的 LibcpNode 字段) 及 parse.c 的同名标识符撞名,
+// 只能守在这里: sema 的 TU 在 include 本头之前定义 LIBCP_SEMA_IMPL
+// 启用本区, 其余 TU 不定义它, 完全看不见这些宏. 逐票只收已迁 TU 实际
+// 用到的宏; 工单 #69 的 sema-eval.c 尚未用到任何速记宏, 区内暂空, 随
+// 后续工单扩展. 把字段访问挡在宏外的访问器模式见 sema.c 的
+// obj_locals / set_obj_locals.
+#ifdef LIBCP_SEMA_IMPL
+
+#endif

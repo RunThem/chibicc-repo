@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# sema 依赖边界锁 (spec #67, ADR 0005): sema 切分后的跨 TU 依赖纪律固化为
+# 两张内置表, 机械校验, 卫星回连的苗头当场红:
+#   - owner 表: 每个 libcp_sema_ 前缀符号 -> 定义文件. 校验定义就在
+#     owner 文件, 且不在任何其它 src TU (单一 owner).
+#   - 卫星允许表: 卫星文件 -> 它可引用的, 定义在别的 sema TU 的
+#     libcp_sema_ 符号清单, 无出边记 `-`. 表外的引用一律红. 核心环
+#     (sema.c, sema-objects.c, sema-type.c, sema-annotate.c) 互调自由,
+#     不入允许表.
+# 两张表随工单逐票一行扩展, 本文件锁的是工单 #69 后的状态; 终态矩阵与
+# 命名约定见 docs/adr/0005-sema-tu-split.md.
+# 用法: test/sema-boundary.sh (由 make test 调用)
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root"
+
+fail=0
+note() {
+  printf 'sema-boundary: %s\n' "$*" >&2
+  fail=1
+}
+
+# owner 表: "符号 定义文件". 工单 #69: 求值器四符号随迁 sema-eval.c;
+# 接受性谓词加前缀转 extern, 定义暂驻 sema.c, 工单 #74 翻转 owner.
+owners=(
+  "libcp_sema_eval sema-eval.c"
+  "libcp_sema_eval2 sema-eval.c"
+  "libcp_sema_eval_double sema-eval.c"
+  "libcp_sema_is_const_expr sema-eval.c"
+  "libcp_sema_arith_operands_accepted sema.c"
+)
+
+# 卫星允许表: "卫星文件 允许符号...". 工单 #69: sema-eval.c 的唯一
+# libcp_sema_ 出边是接受性谓词 (按符号记录, owner 翻转后不变).
+satellites=(
+  "sema-eval.c libcp_sema_arith_operands_accepted"
+)
+
+# 1. 每个 owner 表符号的定义在 owner 文件, 且只在 owner 文件.
+#    定义形如 "返回类型 名字(" 顶格开头; 调用点总有缩进或前缀, 不会顶格.
+owner_bad=0
+for entry in "${owners[@]}"; do
+  sym=${entry%% *}
+  owner=${entry#* }
+  hits=$(grep -lE "^[[:alpha:]][[:alnum:]_]*[[:space:]]+${sym}\(" libcp/src/*.c || true)
+  if [ -z "$hits" ]; then
+    note "owner table: ${sym} has no definition (want ${owner})"
+    owner_bad=1
+    continue
+  fi
+  for f in $hits; do
+    if [ "$(basename "$f")" != "$owner" ]; then
+      echo "$f"
+      note "owner table: ${sym} also defined in $(basename "$f") (owner is ${owner})"
+      owner_bad=1
+    fi
+  done
+done
+if [ "$owner_bad" -eq 0 ]; then
+  echo "sema-boundary: owner table: ${#owners[@]} symbol(s), each defined in its owner file"
+fi
+
+# 2. 卫星文件引用的 libcp_sema_ 符号, 减去自己在 owner 表里拥有的,
+#    必须全部落在允许表内.
+for entry in "${satellites[@]}"; do
+  file=${entry%% *}
+  allow=" ${entry#* } "
+  path="libcp/src/$file"
+  if [ ! -f "$path" ]; then
+    note "satellite missing: $file"
+    continue
+  fi
+  own=" "
+  for oe in "${owners[@]}"; do
+    if [ "${oe#* }" = "$file" ]; then
+      own="$own${oe%% *} "
+    fi
+  done
+  bad=0
+  for sym in $(grep -oE 'libcp_sema_[a-z_0-9]+' "$path" | sort -u || true); do
+    case "$own" in
+      *" $sym "*) continue ;;
+    esac
+    case "$allow" in
+      *" $sym "*) continue ;;
+    esac
+    note "satellite $file references $sym outside its allowed list"
+    bad=1
+  done
+  if [ "$bad" -eq 0 ]; then
+    echo "sema-boundary: satellite $file: references within allowed list"
+  fi
+done
+
+exit $fail

@@ -350,7 +350,8 @@ libcp/
     cst.c            lossless CST 的建树, dump, verify
     dump.c           第 1 层 token 与第 3 层 AST 的只读 dump (公共入口)
     parse.c          递归下降解析器
-    sema.c           名字解析, 类型标注, 常量求值, 布局, 初始化器
+    sema.c           名字解析, 类型标注, 布局, 初始化器
+    sema-eval.c      常量求值器 (resolve 与标注 pass 及 `#if` 共用)
     range.c          libcp_node_source_range: AST 子树锚点 token 范围
     type.c           类型构造器与谓词
     lib.c            facade, context, per-TU 分配, 诊断边界
