@@ -88,6 +88,10 @@ if [ -n "$missing" ]; then
 fi
 check '--help lists every option'
 
+# The read-only channel section ends with the frozen priority sentence.
+grep -q '^ *这些通道优先于 -E, -M, -S 与 -c; 同给时后者被忽略\.$' $tmp/help
+check '--help states the read-only channel priority'
+
 rm -f $tmp/help-out
 $chibicc -h -o $tmp/help-out $tmp/empty.c > /dev/null 2>&1
 [ ! -e $tmp/help-out ]
@@ -97,6 +101,106 @@ $chibicc -o > /dev/null 2> $tmp/usage.err
 [ $? -ne 0 ] && grep -q '^Usage: chibicc' $tmp/usage.err &&
     grep -q "Try 'chibicc --help'" $tmp/usage.err
 check 'missing argument prints usage hint'
+
+# 路由行为锁: 只读通道的选项清单从 --help 的只读通道小节解析, 不手抄.
+# 小节头是单独一行, 选项行两空格缩进, 小节止于空行; 末尾说明句缩进更深,
+# 不匹配选项行模式. help 增删通道选项时锁自动跟进.
+channels=$(awk '
+    /^只读通道:$/ { in_section = 1; next }
+    in_section && /^$/ { in_section = 0 }
+    in_section && /^  -[a-z-]+ / { print $1 }
+' $tmp/help)
+[ -n "$channels" ]
+check 'help read-only channel section parses into options'
+
+# 每个通道以一个样本 C 文件运行 -###: 正确路由下 stderr 恰好一行, 是
+# 驱动的 -cc1 重入命令; 单行蕴含没有任何 as 或 ld 子进程行. 通道被错
+# 路由进编译路径时 stderr 变两到三行, 该锁当场红.
+echo 'int main(void) { return 0; }' > $tmp/route.c
+while IFS= read -r opt; do
+    ok=1
+    $chibicc -### $opt $tmp/route.c > /dev/null 2> $tmp/route.err || ok=0
+    [ "$(wc -l < $tmp/route.err)" -eq 1 ] || ok=0
+    grep -q ' -cc1 ' $tmp/route.err || ok=0
+    grep -q ' -cc1-input ' $tmp/route.err || ok=0
+    grep -qE '^(as|ld) ' $tmp/route.err && ok=0
+    if [ $ok -eq 0 ]; then
+        echo "$opt -### stderr was:" >&2
+        cat $tmp/route.err >&2
+    fi
+    [ $ok -eq 1 ]
+    check "read-only channel $opt routes to a single -cc1 re-entry"
+done <<EOF
+$channels
+EOF
+
+# 跨层组合当场拒绝: 两个不同停止层的通道同给时报错退出非 0, 文案点名
+# 两个选项且与命令行顺序无关. 每行是 选项A|选项B|冻结文案; 两个方向各跑
+# 一遍, stderr 逐字等于冻结文案, stdout 不产出任何通道输出. 文案中的两个
+# 选项按通道表序排列, 因此交换命令行顺序文案不变.
+while IFS='|' read -r a b msg; do
+    ok=1
+    for combo in "$a $b" "$b $a"; do
+        rm -f $tmp/layer.out
+        $chibicc $combo $tmp/route.c > $tmp/layer.out 2> $tmp/layer.err
+        [ $? -ne 0 ] || ok=0
+        [ ! -s $tmp/layer.out ] || ok=0
+        [ "$(cat $tmp/layer.err)" = "$msg" ] || ok=0
+    done
+    if [ $ok -eq 0 ]; then
+        echo "$a $b stderr was:" >&2
+        cat $tmp/layer.err >&2
+    fi
+    [ $ok -eq 1 ]
+    check "cross-layer channels $a $b are rejected"
+done <<'EOF'
+-dump-tokens|-dump-ast|cannot combine -dump-tokens and -dump-ast: they stop at different layers
+-dump-ast|-verify-cst|cannot combine -verify-cst and -dump-ast: they stop at different layers
+-reconstruct|-dump-expansions|cannot combine -reconstruct and -dump-expansions: they stop at different layers
+-dump-expansions|-dump-ast|cannot combine -dump-expansions and -dump-ast: they stop at different layers
+EOF
+
+# 同层组合保留: 两个 raw 层通道一次运行, 共享该层一次前端工作, 退出 0
+# 且两条产出都在 (token dump 与按 token 流重建的原始字节).
+printf 'int same_layer;\n' > $tmp/same.c
+$chibicc -dump-tokens -reconstruct $tmp/same.c > $tmp/same.out 2> $tmp/same.err
+[ $? -eq 0 ] && grep -q 'T 1 4 ident same_layer' $tmp/same.out &&
+    grep -q '^int same_layer;$' $tmp/same.out
+check 'same-layer channels share one run'
+
+# 同层的 CST 与 provenance 组合同样保留; verify 通道成功时静默.
+$chibicc -dump-cst -verify-cst $tmp/same.c > $tmp/same-cst.out 2> $tmp/same-cst.err
+[ $? -eq 0 ] && grep -q '^TU' $tmp/same-cst.out && [ ! -s $tmp/same-cst.err ]
+check 'same-layer cst channels share one run'
+$chibicc -dump-expansions -verify-expansions $tmp/same.c > $tmp/same-exp.out 2> $tmp/same-exp.err
+[ $? -eq 0 ] && grep -q 'ident same_layer' $tmp/same-exp.out && [ ! -s $tmp/same-exp.err ]
+check 'same-layer expansion channels share one run'
+
+# 停止层对 -E 与 -M/-MD 的优先级行为锁: 通道与它们同给时通道赢, 输出是
+# 该层产物, 不是 -E 的预处理结果, 也不是依赖表. -dump-ast 是回归重点: 它
+# 的分派曾排在依赖输出与 -E 之后, raw 与 provenance 两层则一直早退在前,
+# 这里把三个停止层各锁一组, 断言正面命中该层产物标记, 反证 -E 行标记与
+# 依赖表形都不在.
+$chibicc -dump-ast -E $tmp/route.c > $tmp/ast-e.out 2> $tmp/ast-e.err
+[ $? -eq 0 ] && [ ! -s $tmp/ast-e.err ] &&
+    grep -q 'ND_FUNCDEF .*name="main"' $tmp/ast-e.out &&
+    ! grep -q '^# 1 ' $tmp/ast-e.out && ! grep -q '\.o: ' $tmp/ast-e.out
+check 'read-only channel beats -E at the ast layer'
+$chibicc -dump-ast -M $tmp/route.c > $tmp/ast-m.out 2> $tmp/ast-m.err
+[ $? -eq 0 ] && [ ! -s $tmp/ast-m.err ] &&
+    grep -q 'ND_FUNCDEF .*name="main"' $tmp/ast-m.out &&
+    ! grep -q '^# 1 ' $tmp/ast-m.out && ! grep -q '\.o: ' $tmp/ast-m.out
+check 'read-only channel beats -M at the ast layer'
+$chibicc -dump-tokens -E $tmp/route.c > $tmp/tok-e.out 2> $tmp/tok-e.err
+[ $? -eq 0 ] && [ ! -s $tmp/tok-e.err ] &&
+    grep -q '^T 1 4 ident main$' $tmp/tok-e.out &&
+    ! grep -q '^# 1 ' $tmp/tok-e.out && ! grep -q '^int main' $tmp/tok-e.out
+check 'read-only channel beats -E at the raw layer'
+$chibicc -dump-expansions -E $tmp/route.c > $tmp/exp-e.out 2> $tmp/exp-e.err
+[ $? -eq 0 ] && [ ! -s $tmp/exp-e.err ] &&
+    grep -q ' ident main -$' $tmp/exp-e.out &&
+    ! grep -q '^# 1 ' $tmp/exp-e.out && ! grep -q '^int main' $tmp/exp-e.out
+check 'read-only channel beats -E at the provenance layer'
 
 # -S
 echo 'int main() {}' | $chibicc -S -o- -xc - | grep -q 'main:'
@@ -136,6 +240,23 @@ check 'multiple inputs with -o and -c'
 check 'multiple inputs with -o and -S'
 ! $chibicc -E -o $tmp/out $tmp/foo.c $tmp/bar.c 2>/dev/null
 check 'multiple inputs with -o and -E'
+
+# -o 加多输入加只读通道同样拒绝: 每个输入截断式重写同一个 -o 文件, 只有
+# 最后一个输入的输出存活. 逐通道锁: 拒绝判定用停止层派生谓词, 所有通道
+# 都命中; 若改回逐选项罗列并漏抄一个, 该锁当场红.
+for opt in $channels; do
+    rm -f $tmp/out
+    ! $chibicc $opt -o $tmp/out $tmp/foo.c $tmp/bar.c 2>/dev/null
+    check "multiple inputs with -o and $opt"
+    [ ! -e $tmp/out ]
+    check "multiple inputs with -o and $opt write no output"
+done
+
+# 单输入加 -o 加只读通道保持可用: 通道输出写进 -o 文件.
+rm -f $tmp/out
+$chibicc -dump-tokens -o $tmp/out $tmp/foo.c 2>/dev/null
+[ -s $tmp/out ]
+check 'single input with -o and a read-only channel'
 
 # Run linker
 rm -f $tmp/foo

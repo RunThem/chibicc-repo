@@ -317,7 +317,7 @@ codegen(ctx, prog, out);
 | `-verify-expansions` | provenance | 校验展开链的不变量 |
 | `-dump-ast` | 第 3 层 | 打印忠实语法树, 在 sema 之前早退 |
 
-这些通道是理解库行为的最好工具. dump 的实现属于库 (`libcp/src/dump.c`): 驱动只做选项解析, 阶段选择与 `-o` / stdout 选择, 并通过 `libcp_token_dump` / `libcp_ast_dump` 调用; 四种 dump 的文本格式都是公共契约, 分别由 `test/trivia.sh`, `test/ast.sh`, `test/cst.sh` 与 `test/expand.sh` 逐字节锁定.
+这些通道是理解库行为的最好工具. dump 的实现属于库 (`libcp/src/dump.c`): 驱动只做选项解析, 阶段选择与 `-o` / stdout 选择, 并通过 `libcp_token_dump` / `libcp_ast_dump` 调用; 四种 dump 的文本格式都是公共契约, 分别由 `test/trivia.sh`, `test/ast.sh`, `test/cst.sh` 与 `test/expand.sh` 逐字节锁定. 只读通道路由的单一事实来源是驱动器里的一张通道表 (每行含选项名, 通道与停止层): `parse_args()` 扫表登记, `cc1()` 按停止层分派早退, `main()` 的路由条件由停止层派生.
 
 驱动器还提供 `-h` / `--help`, 打印按类别分组的全部选项 (模式, 预处理, 依赖, 链接, 代码生成, 兼容性, 只读通道与内部选项). 该输出是选项清单的权威位置; 选项的解析与行为由 `main.c` 与 `test/driver.sh` 锁定.
 
