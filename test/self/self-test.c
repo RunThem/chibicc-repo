@@ -116,8 +116,8 @@ static bool sema_state_test(void) {
       }
 
       // Only the current TU's objects may be in the list: its function
-      // and the anonymous strings begin_function creates for __func__
-      // and __FUNCTION__.
+      // and the anonymous strings libcp_sema_begin_function creates
+      // for __func__ and __FUNCTION__.
       int anon = 0;
       int fn_named = 0;
       for (LibcpObj *o = prog; o; o = o->next) {

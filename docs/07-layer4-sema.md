@@ -223,7 +223,7 @@ struct libcp_obj {
 - 包含 `extern` 声明, 用 `is_definition` 区分.
 - 包含 `__func__` / `__FUNCTION__` 的匿名字符串对象.
 - **不包含** `alloca` 内建声明. 它单独登记在 context 里, 不在 `globals` 链上.
-- 链是创建顺序的逆序, 因为 `new_gvar` 前插. 消费者不应该依赖顺序.
+- 链是创建顺序的逆序, 因为 `libcp_sema_new_gvar` 前插. 消费者不应该依赖顺序.
 - 重复的暂定定义在 `finalize_globals` 里合并, 每个名字只留一个.
 
 消费者通常这样过滤:
@@ -257,7 +257,7 @@ for (LibcpObj *o = prog; o; o = o->next) {
 - `align_ty`, `align_expr`: `_Alignas`.
 - `next`, `tok`, `width_expr`.
 
-类型记录上的 `name_pos` 只在函数参数的 per-parameter 副本上填写; `name` 还会由 sema 的 `named_type` 写到非 VLA 的普通具名对象的类型副本上 (局部变量, 全局变量, 函数). VLA 记录是 codegen 用来索引运行时大小的身份, `named_type` 原样返回, 名字槽保持未设置; 块作用域 static 变量走匿名全局对象, 不经过 `named_type`. 共享类型单例不写名字. 要拿声明的名字, 用 `LibcpObj.name` 或 `LibcpNode.decl.name_tok`.
+类型记录上的 `name_pos` 只在函数参数的 per-parameter 副本上填写; `name` 还会由 sema 的 `libcp_sema_named_type` 写到非 VLA 的普通具名对象的类型副本上 (局部变量, 全局变量, 函数). VLA 记录是 codegen 用来索引运行时大小的身份, `libcp_sema_named_type` 原样返回, 名字槽保持未设置; 块作用域 static 变量走匿名全局对象, 不经过 `libcp_sema_named_type`. 共享类型单例不写名字. 要拿声明的名字, 用 `LibcpObj.name` 或 `LibcpNode.decl.name_tok`.
 
 ### 7.3.3 初始化树
 
@@ -324,7 +324,7 @@ struct libcp_init_path {
 ```c
 LibcpObj *libcp_sema(LibcpContext *ctx, LibcpNode *toplevel) {
   sema_init(ctx);
-  declare_builtin_functions(ctx);
+  libcp_sema_declare_builtin_functions(ctx);
 
   for (LibcpNode *n = toplevel; n; n = n->next) {
     switch (n->kind) {
@@ -366,14 +366,14 @@ LibcpObj *libcp_sema(LibcpContext *ctx, LibcpNode *toplevel) {
 - `ND_FOR`: 开作用域, init 声明和循环体共享.
 - 函数体: 开函数作用域, 参数先登记.
 
-`push_scope` / `find_var` 是 sema 自己的哈希表. 它同时存变量和枚举常量.
+`libcp_sema_push_scope` / `libcp_sema_find_var` 是 sema 自己的哈希表. 它同时存变量和枚举常量.
 
-`bind_ident` 处理 `ND_IDENT`:
+`libcp_sema_bind_ident` 处理 `ND_IDENT`:
 
 ```c
-static void bind_ident(LibcpContext *ctx, LibcpNode *node) {
+void libcp_sema_bind_ident(LibcpContext *ctx, LibcpNode *node) {
   LibcpToken *tok = node->tok;
-  LibcpVarScope *sc = find_var(ctx, tok);
+  LibcpVarScope *sc = libcp_sema_find_var(ctx, tok);
   LibcpObj *var = sc ? sc->var : NULL;
 
   if (var) {
@@ -403,7 +403,7 @@ static void bind_ident(LibcpContext *ctx, LibcpNode *node) {
 
 1. 补全 `ty_op`.
 2. 检查 `void` 变量.
-3. 建 `LibcpObj`: 普通局部用 `new_lvar`; static 用 `new_anon_gvar`.
+3. 建 `LibcpObj`: 普通局部用 `libcp_sema_new_lvar`; static 用 `libcp_sema_new_anon_gvar`.
 4. 把名字登记进当前作用域.
 5. 解析初始化器记录, 建 `decl.init_resolved`, 可能补全数组类型; 然后清空 `decl.decl_init`.
 6. 第二遍标注初始化器表达式.
@@ -428,7 +428,7 @@ static void bind_ident(LibcpContext *ctx, LibcpNode *node) {
 
 ### 7.4.4 类型补全与布局
 
-`resolve_type` 按需补全:
+`libcp_sema_resolve_type` 按需补全:
 
 - 数组: 求 `dim_len`, 判断定长还是 VLA, 设置 `array_len` 和 `size`.
 - `typeof`: 标注 `typeof_expr`, 取类型.
@@ -487,7 +487,7 @@ static void bind_ident(LibcpContext *ctx, LibcpNode *node) {
 - `char *p = "abc"`: 指针类型, 写 0 并追加一条 `LibcpRelocation`, 标号指向字符串字面量的匿名全局.
 - 地址常量: 写 0, 并追加一条 `LibcpRelocation`.
 
-字符串字面量的匿名全局由 `new_string_literal` 在 resolve/标注阶段物化; 上面的两条路径分别消费该对象的内容与地址.
+字符串字面量的匿名全局由 `libcp_sema_new_string_literal` 在 resolve/标注阶段物化; 上面的两条路径分别消费该对象的内容与地址.
 
 重定位记录:
 
