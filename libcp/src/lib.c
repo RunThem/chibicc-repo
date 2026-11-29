@@ -182,32 +182,24 @@ void libcp_context_define(LibcpContext* ctx, char* name, char* buf) {
   snprintf(s, n, "D:%s=%s", name, buf);
 
   // 自成一体的错误边界: 非法的宏体会经 tokenize_nested 抛出, 而不是让
-  // 宿主进程退出. 这个 frame 是手写的 (不用 ENTER_VOID), 以便返回时
-  // 释放 op 字符串; 并且先执行 op 再记录它, 因为 apply_macro_op 抛出时
-  // 会把其中的 '=' 留成 NUL - 半执行的 op 不能进入 reset 回放.
-  LibcpJmpFrame jf;
-  jf.prev      = ctx->jmp_top;
-  ctx->jmp_top = &jf;
-  if (setjmp(jf.buf)) {
-    ctx->jmp_top = jf.prev;
-    LIBCP_FREE(s);
-    return;
-  }
-
+  // 宿主进程退出, 失败分支归还 op 字符串. 先执行 op 再记录它, 因为
+  // apply_macro_op 抛出时会把其中的 '=' 留成 NUL - 半执行的 op 不能
+  // 进入 reset 回放.
+  ENTER_VOID_FREE(ctx, s);
   apply_macro_op(ctx, s);
   config_push(&ctx->macro_ops, &ctx->macro_ops_len, &ctx->macro_ops_cap, s);
-  ctx->jmp_top = jf.prev;
+  LEAVE(ctx);
 }
 
-// 记录一条 undef 配置并立即执行它; 记录下来的操作会在每次 reset 之后
-// 连同 -D 一起按顺序回放.
+// 执行一条 undef 并记录它; 记录下来的操作会在每次 reset 之后连同 -D
+// 一起按顺序回放. 执行与记录的顺序与 define 一致.
 void libcp_context_undef(LibcpContext* ctx, char* name) {
   size_t n = strlen(name) + 3;
   char* s  = LIBCP_CALLOC(1, n);
   snprintf(s, n, "U:%s", name);
   ENTER_VOID(ctx);
-  config_push(&ctx->macro_ops, &ctx->macro_ops_len, &ctx->macro_ops_cap, s);
   apply_macro_op(ctx, s);
+  config_push(&ctx->macro_ops, &ctx->macro_ops_len, &ctx->macro_ops_cap, s);
   LEAVE(ctx);
 }
 

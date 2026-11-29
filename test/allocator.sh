@@ -94,6 +94,17 @@ cat > "$tmp/consumer.c" <<'EOF'
 long alloc_test_live(void);
 long alloc_test_allocs(void);
 
+/* The malformed-body case in define_fail_check must reach the diagnostic
+ * callback; counting it keeps the default stderr reporting out of the
+ * way and locks that the failure really went through the boundary. */
+static long diag_errors;
+
+static void swallow_diag(void *user, const LibcpDiagnostic *d) {
+  (void)user;
+  if (d->severity == LIBCP_DIAG_ERROR)
+    diag_errors++;
+}
+
 /* The library must not pool per-TU objects behind the allocator: one
  * independent block per object means tokenizing 200 declarations raises
  * the live count by at least 200. An internal 64 KiB arena would add
@@ -170,6 +181,48 @@ static int one_round(void) {
   return 0;
 }
 
+/* The define failure path: a malformed body raises through the error
+ * boundary inside libcp_context_define, the callback sees one error, and
+ * the failed op string is returned before the entry returns. The failed
+ * op is neither per-TU (LIBCP_CALLOC'd directly, never linked into the
+ * chain) nor configuration (never pushed), so once reset has released the
+ * per-TU blocks touched before the raise, the live count must land back
+ * on exactly the baseline the successful define established: a missed
+ * free would show up as a permanent +1. The success path is the control:
+ * its retained count after reset must not change across the failure. */
+static int define_fail_check(void) {
+  LibcpContext *ctx = libcp_context_new();
+  if (!ctx)
+    return 1;
+  libcp_context_set_diagnostic(ctx, swallow_diag, NULL);
+
+  long base = alloc_test_live();
+
+  libcp_context_define(ctx, "ALLOC_OK", "1");
+  if (libcp_context_failed(ctx))
+    return 1;
+  libcp_context_reset(ctx);
+  long kept = alloc_test_live() - base;
+  if (kept < 1) {
+    fprintf(stderr, "allocator: a successful define kept %ld config blocks\n", kept);
+    return 1;
+  }
+
+  long errors = diag_errors;
+  libcp_context_define(ctx, "ALLOC_BAD", "\"oops");
+  if (!libcp_context_failed(ctx) || diag_errors != errors + 1)
+    return 1;
+  libcp_context_reset(ctx);
+  if (alloc_test_live() != base + kept) {
+    fprintf(stderr, "allocator: the failed define left %ld extra blocks\n",
+            alloc_test_live() - base - kept);
+    return 1;
+  }
+
+  libcp_context_free(ctx);
+  return 0;
+}
+
 int main(void) {
   if (per_object_check())
     return 1;
@@ -177,6 +230,9 @@ int main(void) {
   for (int i = 0; i < 3; i++)
     if (one_round())
       return 1;
+
+  if (define_fail_check())
+    return 1;
 
   if (alloc_test_allocs() == 0) {
     fprintf(stderr, "allocator: the replacement was never called\n");
