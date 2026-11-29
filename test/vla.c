@@ -30,7 +30,7 @@ int main() {
 
   // A sizeof of a VLA as an array dimension: the operand's size is a
   // runtime value, so y is a VLA too (20 elements of int). Guards
-  // is_const_expr's faithful sizeof case, which has to answer false
+  // libcp_sema_is_const_expr's faithful sizeof case, which has to answer false
   // for a VLA operand by its own kind once the fold stops rewriting
   // the node (PLAN A1.1/A9.1); a wrong answer turns y into a fixed
   // array or a spurious not-a-constant error.
