@@ -349,9 +349,11 @@ char* libcp_token_kind_name(LibcpContext* ctx, LibcpTokenKind kind);
 typedef struct libcp_jmp_frame LibcpJmpFrame;
 typedef struct libcp_tu_alloc LibcpTuAlloc;
 
-// 错误边界: 每个公共入口压入一个, error_* 会 longjmp 到最内层 frame.
-// 驱动器不压 frame (它的错误走 driver_error 报告后结束进程); 失败回退
-// 到 exit 只发生在公共入口漏配边界的 bug 路径上.
+// 错误边界: 会抛错的公共入口压入一个; 不抛错的纯入口经闸门白名单豁免.
+// error_* 会 longjmp 到最内层 frame; 嵌套的公共入口只弹掉自己的 frame,
+// 错误继续外抛到消费者发起调用的那层入口, 由它返回失败值. 驱动器不压
+// frame (它的错误走 driver_error 报告后结束进程); 失败回退到 exit 只
+// 发生在公共入口漏配边界的 bug 路径上.
 struct libcp_jmp_frame {
   LibcpJmpFrame* prev;
   jmp_buf buf;

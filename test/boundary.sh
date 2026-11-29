@@ -65,15 +65,15 @@ libcp_node_child_count	reads the child count
 libcp_node_child_at	reads one child
 libcp_node_source_range	reads the recorded source range
 libcp_type_builtin	returns a builtin type table entry
-libcp_type_pointer_to	allocates a type; allocation failure yields NULL
-libcp_node_new	builds a node; allocation failure yields NULL
-libcp_node_unary	builds a node; allocation failure yields NULL
-libcp_node_binary	builds a node; allocation failure yields NULL
-libcp_node_num	builds a node; allocation failure yields NULL
-libcp_node_long	builds a node; allocation failure yields NULL
+libcp_type_pointer_to	allocates a type; no diagnostics path
+libcp_node_new	builds a node; no diagnostics path
+libcp_node_unary	builds a node; no diagnostics path
+libcp_node_binary	builds a node; no diagnostics path
+libcp_node_num	builds a node; no diagnostics path
+libcp_node_long	builds a node; no diagnostics path
 libcp_node_arith	builds a node; annotation errors are caught by the annotate entry
-libcp_node_var	builds a node; allocation failure yields NULL
-libcp_node_vla_ptr	builds a node; allocation failure yields NULL
+libcp_node_var	builds a node; no diagnostics path
+libcp_node_vla_ptr	builds a node; no diagnostics path
 libcp_node_alloca	builds a node; annotation errors are caught by the annotate entry
 libcp_node_cast	builds a node; annotation errors are caught by the annotate entry
 libcp_context_set_diagnostic	stores a callback
@@ -83,7 +83,7 @@ libcp_context_add_include_path	appends a path to the configuration
 libcp_context_add_include_path_with_origin	appends a path with origin to the configuration
 libcp_cst_seed_typedef	appends a seed name to the configuration
 libcp_context_take_unique_name	increments the per-TU counter
-libcp_context_new	allocates the context; failure yields NULL
+libcp_context_new	allocates the context; no diagnostics path
 libcp_context_free	releases the registered blocks; no error path
 libcp_context_reset	replays only macro ops validated when recorded; replay cannot raise
 libcp_diagnostic_report	reports through the callback or default printer; never unwinds
@@ -168,7 +168,7 @@ body_has_boundary() {
 }
 
 allow_has() {
-  awk -F'\t' -v n="$2" '$1 == n { found = 1 } END { exit !found }' "$1"
+  awk -F'\t' -v n="$2" '$1 == n && $2 != "" { found = 1 } END { exit !found }' "$1"
 }
 
 # in_def <file> <name> <line>: the line belongs to that definition.
@@ -215,44 +215,75 @@ check_r1() {
       report R1 "allowlist entry $name is stale: no such public entry"
     fi
   done
+  for name in $(awk -F'\t' '$1 !~ /^#/ && $2 == "" { print $1 }' "$2"); do
+    report R1 "allowlist entry $name has an empty reason"
+  done
   echo "R1: entries $(printf '%s\n' $entries | wc -l | tr -d ' ') (bounded $bounded, allowlisted $allowed)"
+}
+
+# defnames_of <file>: names of the function definitions in the file. A
+# definition is a line ending with '{' whose signature carries a name;
+# the return type may sit on its own preceding line, so a wrapped
+# signature's name line is indented. Keywords that can head a braced
+# block are skipped.
+defnames_of() {
+  awk '
+    function emit(s) {
+      if (match(s, /[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(/)) {
+        n = substr(s, RSTART, RLENGTH)
+        sub(/[[:space:]]*\($/, "", n)
+        if (n !~ /^(if|for|while|switch|do|else|return)$/)
+          print n
+      }
+    }
+    /^[A-Za-z_].*\(/ && /\{[[:space:]]*$/ { emit($0); next }
+    /^[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(/ && /\{[[:space:]]*$/ {
+      s = $0
+      sub(/^[[:space:]]+/, "", s)
+      emit(s)
+      next
+    }
+  ' "$1"
 }
 
 # check_r2 <root>
 check_r2() {
-  for name in $(entries_of "$1"); do
-    f=$(find_def_file "$1" "$name") || continue
-    def_body "$f" "$name" | awk -v file="$(basename "$f")" -v name="$name" '
-      { line[NR] = $0 }
-      END {
-        enter = 0
-        leave = 0
-        for (i = 1; i <= NR; i++) {
-          if (!enter && line[i] ~ /ENTER_(RET|VOID|VOID_FREE)[[:space:]]*\(/)
-            enter = i
-          if (line[i] ~ /LEAVE[[:space:]]*\(/)
-            leave = i
-        }
-        if (!enter)
-          exit 0
-        if (leave <= enter) {
-          printf "R2: %s: %s: boundary without a following LEAVE\n", file, name
-          exit 1
-        }
-        bad = 0
-        for (i = enter + 1; i < leave; i++) {
-          t = line[i]
-          sub(/\/\/.*/, "", t)
-          if (t ~ /^[[:space:]]*\/\*/ || t ~ /^[[:space:]]*\*/)
-            continue
-          if (t ~ /(^|[^A-Za-z_0-9])return([^A-Za-z_0-9]|$)/) {
-            printf "R2: %s: %s: return inside the boundary\n", file, name
-            bad = 1
+  for f in "$1"/libcp/src/*.c; do
+    for name in $(defnames_of "$f"); do
+      body=$(def_body "$f" "$name") || continue
+      printf '%s\n' "$body" | grep -q 'ENTER_' || continue
+      printf '%s\n' "$body" | awk -v file="$(basename "$f")" -v name="$name" '
+        { line[NR] = $0 }
+        END {
+          enter = 0
+          leave = 0
+          for (i = 1; i <= NR; i++) {
+            if (!enter && line[i] ~ /ENTER_(RET|VOID|VOID_FREE)[[:space:]]*\(/)
+              enter = i
+            if (line[i] ~ /LEAVE[[:space:]]*\(/)
+              leave = i
           }
+          if (!enter)
+            exit 0
+          if (leave <= enter) {
+            printf "R2: %s: %s: boundary without a following LEAVE\n", file, name
+            exit 1
+          }
+          bad = 0
+          for (i = enter + 1; i < leave; i++) {
+            t = line[i]
+            sub(/\/\/.*/, "", t)
+            if (t ~ /^[[:space:]]*\/\*/ || t ~ /^[[:space:]]*\*/)
+              continue
+            if (t ~ /(^|[^A-Za-z_0-9])return([^A-Za-z_0-9]|$)/) {
+              printf "R2: %s: %s: return inside the boundary\n", file, name
+              bad = 1
+            }
+          }
+          exit bad
         }
-        exit bad
-      }
-    ' || rc=1
+      ' || rc=1
+    done
   done
   echo "R2: single exit checked"
 }
@@ -397,6 +428,7 @@ self_test() {
 'int libcp_noboundary(int x) {
   return x;
 }'
+        printf 'libcp_allowed\t\n' >> "$dir/allowlist"
         ;;
       r2)
         add_entry "$dir" "int libcp_tworet(int x);" \
@@ -406,6 +438,7 @@ self_test() {
     return;
   LEAVE(0);
 }'
+        printf 'static int tworet_internal(int x) {\n  ENTER_VOID(0);\n  if (x)\n    return 1;\n  LEAVE(0);\n  return 0;\n}\n' >> "$dir/libcp/src/good.c"
         ;;
       r3)
         cat > "$dir/libcp/src/leak.c" <<'EOF'

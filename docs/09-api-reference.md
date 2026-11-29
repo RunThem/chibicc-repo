@@ -1079,7 +1079,7 @@ void libcp_node_annotate_type(LibcpContext *ctx, LibcpNode *node);
 LibcpType *libcp_type_pointer_to(LibcpContext *ctx, LibcpType *base);
 ```
 
-- `libcp_node_annotate_type` 用 sema 的规则标注一棵子树: 填 `node->ty`, 插入标准要求的隐式转换, 运行需要已定型树的检查. 幂等: 已带 `ty` 的节点直接返回.
+- `libcp_node_annotate_type` 用 sema 的规则标注一棵子树: 填 `node->ty`, 插入标准要求的隐式转换, 运行需要已定型树的检查. 幂等: 已带 `ty` 的节点直接返回. 标注可能抛诊断 (例如非法操作数); 入口带错误边界, 失败时诊断已报告且 `failed` 置位, 函数返回 void.
 - `libcp_type_pointer_to` 从基础类型构造指针类型: `kind` 为 `TY_PTR`, 8 字节大小与对齐, `is_unsigned` 为 true, `base` 指向传入类型.
 
 ### 9.15.4 标签引用与唯一名

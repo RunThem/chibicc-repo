@@ -201,6 +201,15 @@ static LibcpNode* new_sub(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, Lib
 static LibcpNode*
     lvar_init_comma(LibcpContext* ctx, LibcpObj* var, LibcpInitTree* init, LibcpToken* tok);
 
+// 标注合成的子树可能抛诊断 (例如操作数不接受). 诊断已经通过回调报告;
+// 驱动器没有错误边界, 所以与旧行为一致, 在继续发射之前结束进程, 而不是
+// 带着 failed 用未定型的节点往下走.
+static void cg_annotate(LibcpContext* ctx, LibcpNode* node) {
+  libcp_node_annotate_type(ctx, node);
+  if (libcp_context_failed(ctx))
+    exit(1);
+}
+
 __attribute__((format(printf, 1, 2))) static void println(char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
@@ -1576,7 +1585,7 @@ static void gen_stmt(LibcpContext* ctx, LibcpNode* node) {
                                          node->decl.var,
                                          node->decl.init_resolved,
                                          node->decl.init_resolved->tok);
-      libcp_node_annotate_type(ctx, chain);
+      cg_annotate(ctx, chain);
       gen_expr(ctx, chain);
       return;
     }
@@ -1839,8 +1848,8 @@ static LibcpNode* mark_lowered(LibcpContext* ctx, LibcpNode* node) {
 // 可接受性由 sema 判定 (裸 `+`/`-`, 复合赋值与常量求值器走同一谓词): 本
 // 函数不检查, 只做定类型与缩放整形 (docs/02-architecture.md 2.4.5).
 static LibcpNode* new_add(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, LibcpToken* tok) {
-  libcp_node_annotate_type(ctx, lhs);
-  libcp_node_annotate_type(ctx, rhs);
+  cg_annotate(ctx, lhs);
+  cg_annotate(ctx, rhs);
 
   // num + num
   if (is_numeric(lhs->ty) && is_numeric(rhs->ty))
@@ -1861,8 +1870,8 @@ static LibcpNode* new_add(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, Lib
 // 与 `+` 一样, `-` 对指针类型同样重载. 操作数可接受性由 sema 判定,
 // 本函数不检查, 只做定类型与缩放整形 (docs/02-architecture.md 2.4.5).
 static LibcpNode* new_sub(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, LibcpToken* tok) {
-  libcp_node_annotate_type(ctx, lhs);
-  libcp_node_annotate_type(ctx, rhs);
+  cg_annotate(ctx, lhs);
+  cg_annotate(ctx, rhs);
 
   // num - num
   if (is_numeric(lhs->ty) && is_numeric(rhs->ty))
@@ -2096,7 +2105,7 @@ static bool expand_decl(LibcpContext* ctx, LibcpNode* node) {
   node->kind = ND_EXPR_STMT;
   node->lhs  = (vla_size && lowered) ? libcp_node_binary(ctx, ND_COMMA, vla_size, lowered, tok) :
                                        (lowered ? lowered : vla_size);
-  libcp_node_annotate_type(ctx, node);
+  cg_annotate(ctx, node);
   return true;
 }
 
@@ -2112,7 +2121,7 @@ static LibcpNode*
     return mark_lowered(ctx, libcp_node_arith(ctx, op, lhs, rhs, tok));
 
   LibcpNode* node = libcp_node_binary(ctx, op, lhs, rhs, tok);
-  libcp_node_annotate_type(ctx, node);
+  cg_annotate(ctx, node);
   return node;
 }
 
@@ -2139,8 +2148,8 @@ static LibcpNode* compound_op(LibcpContext* ctx, LibcpNode* node, LibcpNode* lhs
 // 但若给定表达式形如 `A.x op= C`, 输入转换成
 // `tmp = &A, (*tmp).x = (*tmp).x op C`, 以处理对位域的赋值.
 static LibcpNode* to_assign(LibcpContext* ctx, LibcpNode* node) {
-  libcp_node_annotate_type(ctx, node->lhs);
-  libcp_node_annotate_type(ctx, node->rhs);
+  cg_annotate(ctx, node->lhs);
+  cg_annotate(ctx, node->rhs);
   LibcpToken* tok = node->tok;
 
   // 把 `A.x op= C` 转换成 `tmp = &A, (*tmp).x = (*tmp).x op C`.
@@ -2198,7 +2207,7 @@ static LibcpNode* to_assign(LibcpContext* ctx, LibcpNode* node) {
                                                        new_sub(ctx, node->lhs, node->rhs, tok);
       rhs                = operand->rhs;
     }
-    libcp_node_annotate_type(ctx, rhs);
+    cg_annotate(ctx, rhs);
 
     LibcpNode head = {};
     LibcpNode* cur = &head;
@@ -2298,7 +2307,7 @@ static LibcpNode* to_assign(LibcpContext* ctx, LibcpNode* node) {
 
 // 把 A++ 转换成 `(typeof A)((A += 1) - 1)`. 从 parse.c 移来.
 static LibcpNode* new_inc_dec(LibcpContext* ctx, LibcpNode* node, LibcpToken* tok, int addend) {
-  libcp_node_annotate_type(ctx, node);
+  cg_annotate(ctx, node);
   LibcpNode* expr = libcp_node_binary(ctx, ND_ASSIGN, node, libcp_node_num(ctx, addend, tok), tok);
   expr->assign.op = ND_ADD;
   LibcpNode* sub  = new_add(ctx, to_assign(ctx, expr), libcp_node_num(ctx, -addend, tok), tok);
@@ -2377,7 +2386,7 @@ static void shape_node(LibcpContext* ctx, LibcpNode* node) {
         LibcpNode* nxt    = node->next;
         *node             = *result;
         node->next        = nxt;
-        libcp_node_annotate_type(ctx, node);
+        cg_annotate(ctx, node);
       }
       return;
     case ND_INCDEC: {
@@ -2404,7 +2413,7 @@ static void shape_node(LibcpContext* ctx, LibcpNode* node) {
       LibcpNode* nxt    = node->next;
       *node             = *result;
       node->next        = nxt;
-      libcp_node_annotate_type(ctx, node);
+      cg_annotate(ctx, node);
       return;
     }
     case ND_FUNCALL:
@@ -2440,7 +2449,7 @@ static void shape_node(LibcpContext* ctx, LibcpNode* node) {
               shape_node(ctx, t->vla_len);
 
         LibcpNode* expr = vla_size_expr(ctx, ty, node->tok);
-        libcp_node_annotate_type(ctx, expr);
+        cg_annotate(ctx, expr);
         LibcpNode* nxt = node->next;
         *node          = *expr;
         node->next     = nxt;
@@ -2472,7 +2481,7 @@ static void shape_node(LibcpContext* ctx, LibcpNode* node) {
                                              lowered,
                                              libcp_node_var(ctx, var, node->tok),
                                              node->tok);
-        libcp_node_annotate_type(ctx, comma);
+        cg_annotate(ctx, comma);
         LibcpNode* nxt = node->next;
         *node          = *comma;
         node->next     = nxt;
