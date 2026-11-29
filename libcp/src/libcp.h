@@ -148,19 +148,20 @@ void libcp_sema_store_label_gotos(LibcpContext* ctx, LibcpObj* fn, LibcpNodeArra
 LibcpNodeArray* libcp_sema_label_gotos(LibcpContext* ctx, LibcpObj* fn);
 void libcp_sema_state_clear(LibcpContext* ctx);
 
-// sema.c, sema-eval.c, sema-objects.c, sema-type.c 与 sema-init.c:
-// 类型层工具, 常量求值, 对象构造, 类型补全与初始化器解析
+// sema.c, sema-eval.c, sema-objects.c, sema-type.c, sema-init.c 与
+// sema-data.c: 类型层工具, 常量求值, 对象构造, 类型补全, 初始化器
+// 解析与全局数据序列化
 //
 // 常量求值器 (libcp_sema_eval 及其同族与 libcp_const_expr) 已迁入
 // sema-eval.c, resolve 与标注两个 pass 及预处理器共用; 对象创建与
 // 节点构造 (A 分区) 已迁入 sema-objects.c; 类型补全与布局 (E 与
 // F 分区) 已迁入 sema-type.c; 初始化器解析 (G 分区) 已迁入
-// sema-init.c; 其余类型层工具暂仍在 sema.c, 随后续工单再迁.
+// sema-init.c; 全局数据序列化 (H 分区) 已迁入 sema-data.c; 其余
+// 类型层工具暂仍在 sema.c, 随后续工单再迁.
 
 // 地址常量解析得到的目标. `name` 是序列化器现在就能写下的符号;
 // `node` 是 [GNU] 的 `&&label`, 它的 `.L` 名字由 codegen 稍后分配.
-// 求值器 (sema-eval.c) 与全局数据序列化共用; 序列化暂仍在 sema.c,
-// 工单 #73 迁入 sema-data.c 后继续消费.
+// 求值器 (sema-eval.c) 与全局数据序列化 (sema-data.c) 共用.
 typedef struct {
   char* name;
   LibcpNode* node;
@@ -241,6 +242,14 @@ LibcpInitTree* libcp_sema_resolve_initializer(LibcpContext* ctx,
 // 初始化器解析的成员指示共用; 定义暂驻 sema.c, 工单 #74 随标注 pass
 // 迁入 sema-annotate.c 并翻转 owner.
 LibcpMember* libcp_sema_get_struct_member(LibcpType* ty, LibcpToken* tok);
+
+// 全局数据序列化 (sema-data.c, 工单 #73 从 sema.c 迁入): 把已解析的
+// 初始化器树写成全局对象的 .data 数据镜像与重定位记录. resolve 与
+// 标注两个 pass 对 ND_GVAR_DECL 记录经 serialize_gvar 序列化; 标注
+// pass 对块作用域 static 与文件作用域复合字面量直接经 gvar_init_data
+// 序列化.
+void libcp_sema_serialize_gvar(LibcpContext* ctx, LibcpNode* node);
+void libcp_sema_gvar_init_data(LibcpContext* ctx, LibcpObj* var, LibcpInitTree* init);
 
 // 解析器的条件表达式入口 (parse.c), libcp_const_expr 用它读取要
 // 求值的表达式.

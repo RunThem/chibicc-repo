@@ -29,7 +29,9 @@
 // 位于 sema-type.c, resolve pass 经它补全类型记录并放置聚合成员.
 // 初始化器解析 (G 分区) 位于 sema-init.c, resolve pass 经
 // libcp_sema_resolve_initializer 把花括号记录与指示符链解析成
-// 初始化树.
+// 初始化树. 全局数据序列化 (H 分区) 位于 sema-data.c, 两个 pass 经
+// libcp_sema_serialize_gvar 与 libcp_sema_gvar_init_data 把已解析的
+// 初始化器树写成 .data 数据镜像与重定位记录.
 //
 // 少量类型层工具导出给自行构建节点的消费者 - libcp_node_annotate_type,
 // libcp_node_arith, usual_arith_conv, libcp_get_common_type,
@@ -43,7 +45,6 @@ static void check_control_flow(LibcpContext* ctx, LibcpNode* body);
 static void analyze_function(LibcpContext* ctx, LibcpObj* fn);
 static void resolve_chain(LibcpContext* ctx, LibcpNode* node);
 static void resolve_function(LibcpContext* ctx, LibcpNode* node);
-static void serialize_gvar(LibcpContext* ctx, LibcpNode* node);
 
 // 为当前正在分析的函数创建的所有局部变量实例都累积到这个链表.
 
@@ -401,124 +402,6 @@ void libcp_sema_resolve_enum_records(LibcpContext* ctx, LibcpNode* recs) {
   }
 }
 
-static uint64_t read_buf(LibcpContext* ctx, char* buf, int sz) {
-  // 从 .data 镜像按元素宽度读出一个无符号值 (位域读改写使用).
-  if (sz == 1)
-    return *buf;
-  if (sz == 2)
-    return *(uint16_t*)buf;
-  if (sz == 4)
-    return *(uint32_t*)buf;
-  if (sz == 8)
-    return *(uint64_t*)buf;
-  unreachable();
-}
-
-static void write_buf(LibcpContext* ctx, char* buf, uint64_t val, int sz) {
-  // 按元素宽度把一个无符号值写回 .data 镜像.
-  if (sz == 1)
-    *buf = val;
-  else if (sz == 2)
-    *(uint16_t*)buf = val;
-  else if (sz == 4)
-    *(uint32_t*)buf = val;
-  else if (sz == 8)
-    *(uint64_t*)buf = val;
-  else
-    unreachable();
-}
-
-static LibcpRelocation* write_gvar_data(LibcpContext* ctx,
-                                        LibcpRelocation* cur,
-                                        LibcpInitTree* init,
-                                        LibcpType* ty,
-                                        char* buf,
-                                        int offset) {
-  // 递归地把已解析的初始化器树写入 .data 缓冲区: 数组与聚合逐成员
-  // 展开, 位域做读改写, 符号地址记入重定位链.
-  if (ty->kind == TY_ARRAY) {
-    int sz = ty->base->size;
-    for (int i = 0; i < ty->array_len; i++)
-      cur = write_gvar_data(ctx, cur, init->children[i], ty->base, buf, offset + sz * i);
-    return cur;
-  }
-
-  if (ty->kind == TY_STRUCT) {
-    for (LibcpMember* mem = ty->members; mem; mem = mem->next) {
-      if (mem->is_bitfield) {
-        LibcpNode* expr = init->children[mem->idx]->expr;
-        if (!expr)
-          break;
-
-        char* loc         = buf + offset + mem->offset;
-        uint64_t oldval   = read_buf(ctx, loc, mem->ty->size);
-        uint64_t newval   = libcp_sema_eval(ctx, expr);
-        uint64_t mask     = mem->bit_width == 64 ? ~0ULL : (1ULL << mem->bit_width) - 1;
-        uint64_t combined = oldval | ((newval & mask) << mem->bit_offset);
-        write_buf(ctx, loc, combined, mem->ty->size);
-      } else {
-        cur =
-            write_gvar_data(ctx, cur, init->children[mem->idx], mem->ty, buf, offset + mem->offset);
-      }
-    }
-    return cur;
-  }
-
-  if (ty->kind == TY_UNION) {
-    if (!init->mem)
-      return cur;
-    return write_gvar_data(ctx, cur, init->children[init->mem->idx], init->mem->ty, buf, offset);
-  }
-
-  if (!init->expr)
-    return cur;
-
-  if (ty->kind == TY_FLOAT) {
-    *(float*)(buf + offset) = libcp_sema_eval_double(ctx, init->expr);
-    return cur;
-  }
-
-  if (ty->kind == TY_DOUBLE) {
-    *(double*)(buf + offset) = libcp_sema_eval_double(ctx, init->expr);
-    return cur;
-  }
-
-  LibcpLabelRef label = {};
-  uint64_t val        = libcp_sema_eval2(ctx, init->expr, &label);
-
-  if (!label.name && !label.node) {
-    write_buf(ctx, buf + offset, val, ty->size);
-    return cur;
-  }
-
-  LibcpRelocation* rel = libcp_tu_calloc(ctx, 1, sizeof(LibcpRelocation));
-  rel->offset          = offset;
-  rel->label           = label.name;
-  rel->label_node      = label.node;
-  rel->addend          = val;
-  cur->next            = rel;
-  return cur->next;
-}
-
-// 把已解析的初始化器树序列化为全局变量的 .data 数据镜像.
-static void gvar_init_data(LibcpContext* ctx, LibcpObj* var, LibcpInitTree* init) {
-  LibcpRelocation head = {};
-  char* buf            = libcp_tu_calloc(ctx, 1, var->ty->size);
-  write_gvar_data(ctx, &head, init, var->ty, buf, 0);
-  var->init_data = buf;
-  var->rel       = head.next;
-}
-
-// 解析全局变量的已解析初始化器树, 并序列化到该变量的 .data 镜像.
-// 全局变量的初始化器在编译期求值; 若初始化器列表包含非常量表达式,
-// 则是编译错误. init_resolved 保留到 reset, 消费者仍可读取它.
-static void serialize_gvar(LibcpContext* ctx, LibcpNode* node) {
-  if (!node->decl.init_resolved)
-    return;
-
-  gvar_init_data(ctx, node->decl.var, node->decl.init_resolved);
-}
-
 LibcpType* libcp_get_common_type(LibcpContext* ctx, LibcpType* ty1, LibcpType* ty2) {
   // 求两个类型的公共类型: 指针/函数按指针处理, 浮点按最高精度提升,
   // 窄于 int 的整数先提升到 int, 再按宽度与符号选择.
@@ -706,7 +589,7 @@ static void type_chain(LibcpContext* ctx, LibcpNode* head) {
     switch (n->kind) {
       case ND_TYPEDEF:
       case ND_ENUM_CONST: continue;
-      case ND_GVAR_DECL: serialize_gvar(ctx, n); continue;
+      case ND_GVAR_DECL: libcp_sema_serialize_gvar(ctx, n); continue;
       case ND_FUNCDEF:
         if (n->decl.body)
           analyze_function(ctx, n->decl.var);
@@ -1208,7 +1091,7 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
         // 数据镜像在这里序列化; init_resolved 保留到 reset, 消费者读它
         // 也不会再次生成代码.
         if (node->decl.init_resolved)
-          gvar_init_data(ctx, var, node->decl.init_resolved);
+          libcp_sema_gvar_init_data(ctx, var, node->decl.init_resolved);
         return;
       }
 
@@ -1235,7 +1118,7 @@ void libcp_node_annotate_type(LibcpContext* ctx, LibcpNode* node) {
 
       // 文件作用域的数据在这里序列化; init_resolved 保留到 reset.
       if (!var->is_local)
-        gvar_init_data(ctx, var, node->decl.init_resolved);
+        libcp_sema_gvar_init_data(ctx, var, node->decl.init_resolved);
       node->ty = var->ty;
       return;
     }
@@ -1611,7 +1494,7 @@ LibcpObj* libcp_sema(LibcpContext* ctx, LibcpNode* toplevel) {
       case ND_ENUM_CONST: libcp_sema_resolve_node(ctx, n); break;
       case ND_GVAR_DECL:
         libcp_sema_resolve_node(ctx, n);
-        serialize_gvar(ctx, n);
+        libcp_sema_serialize_gvar(ctx, n);
         break;
       case ND_FUNCDEF:
         resolve_function(ctx, n);

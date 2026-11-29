@@ -334,7 +334,7 @@ LibcpObj *libcp_sema(LibcpContext *ctx, LibcpNode *toplevel) {
       break;
     case ND_GVAR_DECL:
       libcp_sema_resolve_node(ctx, n);
-      serialize_gvar(ctx, n);
+      libcp_sema_serialize_gvar(ctx, n);
       break;
     case ND_FUNCDEF:
       resolve_function(ctx, n);
@@ -355,7 +355,7 @@ LibcpObj *libcp_sema(LibcpContext *ctx, LibcpNode *toplevel) {
 
 - 按源码顺序处理顶层记录, 所以后出现的引用能看到前面的声明.
 - 函数先 resolve 签名, 再分析函数体, 所以后面的记录能看到函数名.
-- 全局变量的初始化器在 resolve 时解析, 在 `serialize_gvar` 时写字节.
+- 全局变量的初始化器在 resolve 时解析, 在 `libcp_sema_serialize_gvar` 时写字节.
 
 ### 7.4.2 名字解析
 
@@ -413,7 +413,7 @@ void libcp_sema_bind_ident(LibcpContext *ctx, LibcpNode *node) {
 1. 补全 `ty_op`.
 2. 建 `LibcpObj`, 设置 `is_definition`, `is_static`, `is_tls`, `is_tentative`, `align`.
 3. 解析初始化器.
-4. `serialize_gvar` 写 `LibcpObj.init_data` 和 `LibcpObj.rel`.
+4. `libcp_sema_serialize_gvar` 写 `LibcpObj.init_data` 和 `LibcpObj.rel`.
 
 `ND_FUNCDEF`:
 
@@ -479,7 +479,7 @@ void libcp_sema_bind_ident(LibcpContext *ctx, LibcpNode *node) {
 
 ### 7.4.6 全局数据序列化
 
-`serialize_gvar` 把全局初始化器写成字节:
+`libcp_sema_serialize_gvar` 把全局初始化器写成字节:
 
 - 标量: 按类型宽度写.
 - 数组/结构体: 递归写.

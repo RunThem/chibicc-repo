@@ -355,6 +355,7 @@ libcp/
     sema-objects.c   对象创建, 绑定与节点构造的公共实现
     sema-type.c      类型补全与聚合布局
     sema-init.c      初始化器解析
+    sema-data.c      全局数据序列化
     range.c          libcp_node_source_range: AST 子树锚点 token 范围
     type.c           类型构造器与谓词
     lib.c            facade, context, per-TU 分配, 诊断边界
