@@ -272,11 +272,15 @@ SNIP
 wantline b2_mixed_conv '^  movsxd %eax, %rax$'
 want b2_mixed_conv add
 
-# 指针到 VLA 的加法: 缩放因子是运行时的尺寸变量(读 vla_size 槽 + imul).
+# 指针到 VLA 的加法与指针差: 加法按运行时尺寸缩放(读 vla_size 槽 + imul);
+# 指针差先取字节差, 再按运行时尺寸做有符号除法(cqo/idiv), 不得再缩放.
 snippet b2_vla_ptr <<'SNIP'
 int f(int n, long i) { int (*p)[n] = 0; return (*(p + i))[0]; }
+long g(int n) { int v[n]; int (*p)[n] = &v; int (*q)[n] = &v; return q - p; }
 SNIP
 want b2_vla_ptr imul add
+want b2_vla_ptr sub cqo idiv
+wantline b2_vla_ptr '^  idiv %rdi$'
 
 # 复合赋值: 缩放只做一次(在 combine 的读改写值里), 指令形与旧降级相同.
 snippet b2_compound_ptr <<'SNIP'

@@ -185,7 +185,7 @@ void codegen(LibcpContext *ctx, LibcpObj *prog, FILE *out) {
 `gen_expr` 在入口把忠实的 `ND_ADD` / `ND_SUB` 替换成 `new_add` / `new_sub` 的产物. 两个工厂的职责不同:
 
 - `new_add`: 给操作数定型; 数值相加直接建节点; 把 `num + ptr` 规范化为 `ptr + num`; 对 `ptr + num` 按元素大小缩放.
-- `new_sub`: 给操作数定型; 数值相减直接建节点; 处理 `ptr - num` 与指向 VLA 的指针; `ptr - ptr` 先取字节差, 再除以元素大小.
+- `new_sub`: 给操作数定型; 数值相减直接建节点; `ptr - num` 按元素大小缩放 (VLA 基类型用声明期算好的运行时大小); `ptr - ptr` 先取字节差, 再按元素大小做有符号除法 (VLA 基类型同样用运行时大小).
 
 两者都把产物记在私有 `CgNode.is_lowered`. invalid operands 检查不在这里: 操作数可接受性由第 4 层统一判定, 第 5 层可假定操作数已过检查 (`docs/02-architecture.md` 2.4.5), 两个工厂只做定类型与缩放整形. 发射器只整形没有标记的节点, 也就是第 3/4 层留下的忠实节点.
 
