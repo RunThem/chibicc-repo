@@ -1877,12 +1877,9 @@ static LibcpNode* new_sub(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, Lib
   if (is_numeric(lhs->ty) && is_numeric(rhs->ty))
     return mark_lowered(ctx, libcp_node_arith(ctx, ND_SUB, lhs, rhs, tok));
 
-  // 指向 VLA 的指针 - num
-  if (lhs->ty->base && lhs->ty->base->kind == TY_VLA)
-    return mark_lowered(ctx,
-                        libcp_node_arith(ctx, ND_SUB, lhs, scale_rhs(ctx, lhs->ty, rhs, tok), tok));
-
-  // ptr - num
+  // ptr - num; 被指向类型是 VLA 时, scale_rhs 按运行时大小缩放.
+  // 这个分支必须先确认右操作数是整数, 否则两个指向 VLA 的指针相减
+  // 会在 ptr - ptr 之前被误当作 ptr - num 缩放.
   if (lhs->ty->base && is_integer(rhs->ty))
     return mark_lowered(ctx,
                         libcp_node_arith(ctx, ND_SUB, lhs, scale_rhs(ctx, lhs->ty, rhs, tok), tok));
@@ -1892,9 +1889,18 @@ static LibcpNode* new_sub(LibcpContext* ctx, LibcpNode* lhs, LibcpNode* rhs, Lib
   // 也带标记 - 它是原始字节差, 会像构建出的 `ptr + num` 一样在
   // `DIV` 之下经过发射器. 走到这里时数值对与指针-数值组合已在上面
   // 筛掉, 按 sema 的接受性判定, 剩下的组合两侧都带 base.
+  // 被指向类型是 VLA 时, 元素大小是声明期算好的运行时槽, 不能用
+  // 类型里占位的编译期 size. 槽的类型是 unsigned long, 而指针差必须
+  // 是有符号的; 除法按结果类型选择 div/idiv, 所以先转成 long.
   LibcpNode* node = mark_lowered(ctx, libcp_node_binary(ctx, ND_SUB, lhs, rhs, tok));
   node->ty        = libcp_type_builtin(BT_LONG);
-  return libcp_node_arith(ctx, ND_DIV, node, libcp_node_num(ctx, lhs->ty->base->size, tok), tok);
+  LibcpNode* elem_size_expr =
+      lhs->ty->base->kind == TY_VLA ?
+          libcp_node_cast(ctx,
+                          libcp_node_var(ctx, cg_type(lhs->ty->base)->vla_size, tok),
+                          libcp_type_builtin(BT_LONG)) :
+          libcp_node_num(ctx, lhs->ty->base->size, tok);
+  return libcp_node_arith(ctx, ND_DIV, node, elem_size_expr, tok);
 }
 
 // 为计算 VLA 大小生成代码: 类型持有的每个 VLA 一条赋值, 最内层

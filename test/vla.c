@@ -45,6 +45,14 @@ int main() {
   ASSERT(10, ({ int n=4; int (*p)[n]; int v[n]; p=&v; (*p)[1]=5; (*p)[1]+v[1]; }));
   ASSERT(7, ({ int n=3; int v[n][n]; int (*p)[n][n] = &v; (*p)[1][2] = 7; v[1][2]; }));
   ASSERT(3, ({ int n=2; int v[n][n]; v[1][0]=3; v[1][0]; }));
+
+  // 两个指向 VLA 的指针之差是元素个数. 右操作数本身是指针, 不能走
+  // 属于 `ptr - num` 的 VLA 大小缩放分支.
+  ASSERT(0, ({ int n=4; int v[n]; int (*p)[n] = &v; int (*q)[n] = &v; q-p; }));
+  ASSERT(1, ({ int n=4; int v[n]; int (*p)[n] = &v; (p+1)-p; }));
+  ASSERT(-1, ({ int n=4; int v[n]; int (*p)[n] = &v; p-(p+1); }));
+  ASSERT(1, ({ int n=2; int v[n][n]; int (*p)[n][n] = &v; (p+1)-p; }));
+
   ASSERT(3, ({ int x; int y; x=1; y=2; x+y; }));
   ASSERT(3, ({ int s=0; for (int x; ; ) { s++; if (s==3) break; } s; }));
 
