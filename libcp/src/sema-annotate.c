@@ -453,11 +453,12 @@ static void annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_BITAND:
     case ND_BITOR:
     case ND_BITXOR:
-      // 过渡态 (spec #55 工单 #84): 第 4 层先拒 codegen 今天会诊断的
-      // flonum 形态, 文案与锚点 (运算符 token) 与旧兜底逐字节一致.
+      // 过渡态 (spec #55 工单 #84, #86): 第 4 层先拒 codegen 今天会
+      // 诊断的 flonum 形态, 锚点 (运算符 token) 与旧兜底一致; 文案按
+      // 工单 #86 统一为接受性检查的规范文案 `invalid operands`.
       // 完整的 C11 整数操作数约束 (struct/union/指针/void) 在 #87 收紧.
       if (libcp_is_flonum(node->lhs->ty) || libcp_is_flonum(node->rhs->ty))
-        libcp_error_tok(ctx, node->tok, "invalid expression");
+        libcp_error_tok(ctx, node->tok, "invalid operands");
       libcp_usual_arith_conv(ctx, &node->lhs, &node->rhs);
       node->ty = node->lhs->ty;
       return;
@@ -527,11 +528,12 @@ static void annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_BITNOT:
     case ND_SHL:
     case ND_SHR: {
-      // 过渡态 (spec #55 工单 #84): 移位只拒 flonum 左操作数, 即旧
-      // codegen 会诊断的形态; 右侧 flonum 的洞 (`1 << 2.0` 静默编译)
-      // 归 #87. 文案与锚点 (运算符 token) 与旧兜底逐字节一致.
+      // 过渡态 (spec #55 工单 #84, #86): 移位只拒 flonum 左操作数, 即
+      // 旧 codegen 会诊断的形态; 右侧 flonum 的洞 (`1 << 2.0` 静默编译)
+      // 归 #87. 锚点 (运算符 token) 与旧兜底一致, 文案按工单 #86 统一为
+      // `invalid operands`.
       if ((node->kind == ND_SHL || node->kind == ND_SHR) && libcp_is_flonum(node->lhs->ty))
-        libcp_error_tok(ctx, node->tok, "invalid expression");
+        libcp_error_tok(ctx, node->tok, "invalid operands");
       // C11 6.5.3.3p3 与 6.5.7p3: 这些操作数适用整数提升, 因此较窄的
       // 左操作数使结果为 `int`. 结果类型是消费者会读取的结论 (`sizeof`,
       // `_Generic`), 而不仅仅是指令选择提示.
