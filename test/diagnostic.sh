@@ -29,7 +29,8 @@
 # 复合减 flonum, 函数指针加减与 struct 相加); 2026-12-01 零变化归位的
 # f40-f57: `&` 非左值与六个运算符的 flonum 操作数随 spec #55 工单 #84
 # 移入 sema; 工单 #86 把六个运算符的文案切为 `invalid operands`; 工单
-# #87 按 C11 补全整数操作数约束, f58-f59 拒 struct 操作数 (两侧同规);
+# #87 按 C11 补全整数操作数约束, f58-f66 逐个锁定 struct, union, 指针,
+# 数组, 函数指示符, VLA, void 与移位右侧 flonum 的拒绝;
 # g 系列 11 处 (2026-10-19 审计修复: u8 拼接与位域宽度
 # 校验; 2026-10-20 审计修复: struct/union tag 重定义; 2026-10-21 审计修复: 整数常量
 # 溢出诊断). 合计 123 例. 唯一未覆盖: sema.c 的 "redeclared as a different kind of
@@ -914,7 +915,7 @@ WANT
 # `)`, cast 的 `(`); f46-f57 是六个运算符的 double / long double 代表
 # 形态, 锚点为运算符 token, 文案随工单 #86 从旧兜底的 `invalid expression`
 # 切为接受性检查的规范文案 `invalid operands` (接受集合不变). 移位右侧的
-# flonum 洞 (`1 << 2.0`) 归 #87, 不在本组.
+# flonum 洞 (`1 << 2.0`) 由 #87 的 f66 锁定, 不在本组.
 snippet f40_addr_of_literal <<'SNIP'
 int main() { int *p = &1; }
 SNIP

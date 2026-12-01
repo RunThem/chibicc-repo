@@ -1954,9 +1954,22 @@ static int check_sema_operator_operands(LibcpContext *ctx) {
   int before = errors;
   LibcpObj *prog = NULL;
   if (!compile(ctx,
+               "enum E { E0, E1 };\n"
                "void f(void) {\n"
+               "  _Bool bo = 1;\n"
+               "  char c = 2;\n"
+               "  short s = 3;\n"
+               "  unsigned u = 4;\n"
+               "  long l = 5;\n"
+               "  enum E e = E1;\n"
                "  int a, b;\n"
-               "  double d;\n"
+               "  double d = 6.0;\n"
+               "  a = bo & c;\n"
+               "  a = s | e;\n"
+               "  a = u ^ l;\n"
+               "  a = c % s;\n"
+               "  a = e << s;\n"
+               "  a = l >> u;\n"
                "  a = a % b;\n"
                "  a = a & b;\n"
                "  a = a | b;\n"

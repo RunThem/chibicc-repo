@@ -354,20 +354,14 @@ bool libcp_sema_arith_operands_accepted(LibcpContext* ctx,
          rt->base->kind != TY_FUNC;
 }
 
-// `% & | ^ << >>` 的操作数被 C11 约束为整数类型 (6.5.5p2, 6.5.6p2,
-// 6.5.7p3, 6.5.10p2, 6.5.11p3, 6.5.12). 判定在常规算术转换之前, 针对
-// 原始操作数类型; 非法时锚运算符 token, 文案与其他接受性检查一致.
-// struct, union, 指针, void, flonum, 以及会在表达式中转换成指针的数组
-// 与函数指示符都在两侧被拒 (spec #55 工单 #87).
-static bool rejected_bitwise_operand(LibcpType* ty) {
-  LibcpTypeKind k = ty->kind;
-  return k == TY_STRUCT || k == TY_UNION || k == TY_PTR || k == TY_ARRAY || k == TY_VLA ||
-         k == TY_FUNC || k == TY_VOID;
-}
-
+// `% & | ^ << >>` 的两个操作数都必须通过 libcp_is_integer (C11 6.5.5p2,
+// 6.5.6p2, 6.5.7p3, 6.5.10p2, 6.5.11p3, 6.5.12): bool, char, short, int,
+// long 与 enum 之外的种类 - struct, union, 指针, 数组, 函数指示符, void
+// 与 flonum - 一律拒绝, 移位的右侧同样受约束. 判定在常规算术转换之前,
+// 针对原始操作数类型; 非法时锚运算符 token, 文案与其他接受性检查一致
+// (spec #55 工单 #87).
 static void check_bitwise_operands(LibcpContext* ctx, LibcpNode* node) {
-  if (rejected_bitwise_operand(node->lhs->ty) || rejected_bitwise_operand(node->rhs->ty) ||
-      libcp_is_flonum(node->lhs->ty) || libcp_is_flonum(node->rhs->ty))
+  if (!libcp_is_integer(node->lhs->ty) || !libcp_is_integer(node->rhs->ty))
     libcp_error_tok(ctx, node->tok, "invalid operands");
 }
 
