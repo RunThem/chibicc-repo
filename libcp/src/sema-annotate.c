@@ -358,13 +358,13 @@ bool libcp_sema_arith_operands_accepted(LibcpContext* ctx,
 // 6.5.7p3, 6.5.10p2, 6.5.11p3, 6.5.12). 判定在常规算术转换之前, 针对
 // 原始操作数类型; 非法时锚运算符 token, 文案与其他接受性检查一致.
 // spec #55 工单 #87 按操作数族逐项收紧: 当前拒绝 flonum, struct, union,
-// 指针, 以及会在表达式中转换成指针的数组与函数指示符. 移位右侧的
-// flonum 洞 (`1 << 2.0` 静默编译) 由本工单的收尾提交关闭, 因此
+// 指针, void, 以及会在表达式中转换成指针的数组与函数指示符. 移位右侧
+// 的 flonum 洞 (`1 << 2.0` 静默编译) 由本工单的收尾提交关闭, 因此
 // `check_rhs_flonum` 只在位运算上为真.
 static bool rejected_bitwise_operand(LibcpType* ty) {
   LibcpTypeKind k = ty->kind;
   return k == TY_STRUCT || k == TY_UNION || k == TY_PTR || k == TY_ARRAY || k == TY_VLA ||
-         k == TY_FUNC;
+         k == TY_FUNC || k == TY_VOID;
 }
 
 static void check_bitwise_operands(LibcpContext* ctx, LibcpNode* node, bool check_rhs_flonum) {
