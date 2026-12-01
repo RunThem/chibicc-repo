@@ -1840,6 +1840,131 @@ static int check_sema_lvalue(LibcpContext *ctx) {
   return 0;
 }
 
+// libcp_sema alone must reject `&` on a non-lvalue (spec #55, ticket
+// #84): parse + sema report the same message and anchor as the old
+// codegen fallthrough, so no codegen pass is needed. The anchor is the
+// failing leaf's token - the literal, the operator, the `?`, the `=`,
+// the `)` of the call and the `(` of the cast - and valid lvalues
+// (variable, member, subscript, comma result and _Generic selected
+// result) still pass.
+static int check_sema_addr_of(LibcpContext *ctx) {
+  static char *bad[] = {
+    "int main() { int *p = &1; }\n",
+    "int main() { int a, b; int *p = &(a + b); }\n",
+    "int main() { int a, b, c; int *p = &(a ? b : c); }\n",
+    "int main() { int a; int *p = &(a = 1); }\n",
+    "int f(void);\nint main() { int *p = &f(); }\n",
+    "int main() { int a; int *p = &(int)a; }\n",
+  };
+  static int lines[] = {1, 1, 1, 1, 2, 1};
+  static int columns[] = {24, 37, 40, 34, 26, 31};
+
+  for (int i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++) {
+    int before = errors;
+    LibcpToken *t = libcp_tokenize_buffer(ctx, "<libtest>", bad[i]);
+    if (!t)
+      return 1;
+    t = libcp_preprocess(ctx, t);
+    LibcpNode *ast = t ? libcp_parse(ctx, t) : NULL;
+    if (!ast || libcp_context_failed(ctx))
+      return 1;
+    if (libcp_sema(ctx, ast) != NULL)
+      return 1;
+    if (!libcp_context_failed(ctx) || errors != before + 1)
+      return 1;
+    if (!last_message || strcmp(last_message, "not an lvalue") != 0)
+      return 1;
+    if (last_line != lines[i] || last_column != columns[i])
+      return 1;
+    libcp_context_reset(ctx);
+  }
+
+  int before = errors;
+  LibcpObj *prog = NULL;
+  if (!compile(ctx,
+               "static int g;\n"
+               "struct S { int a; };\n"
+               "int f(int *p, struct S *sp, int *arr) {\n"
+               "  struct S v;\n"
+               "  int *a = &g;\n"
+               "  int *b = &sp->a;\n"
+               "  int *c = &v.a;\n"
+               "  int *d = &arr[0];\n"
+               "  int *e = &(0, g);\n"
+               "  int *h = &_Generic(1, int: g);\n"
+               "  return *a + *b + *c + *d + *e + *h;\n"
+               "}\n",
+               &prog) ||
+      !prog)
+    return 1;
+  if (libcp_context_failed(ctx) || errors != before)
+    return 1;
+  libcp_context_reset(ctx);
+  return 0;
+}
+
+// libcp_sema alone must reject flonum operands of `% & | ^ << >>` (spec
+// #55, ticket #84): the message and the operator-token anchor match the
+// old codegen fallthroughs, both for double and long double. Valid
+// integer forms of all six operators and ordinary flonum arithmetic
+// still pass. The flonum right operand of a shift stays accepted until
+// #87 completes the C11 constraints.
+static int check_sema_operator_operands(LibcpContext *ctx) {
+  static char *bad[] = {
+    "void f(void) { 1.0 % 2; }\n",
+    "void f(void) { 1.0 & 2; }\n",
+    "void f(void) { 1.0 | 2; }\n",
+    "void f(void) { 1.0 ^ 2; }\n",
+    "void f(void) { 1.0 << 2; }\n",
+    "void f(void) { 1.0 >> 2; }\n",
+    "void f(void) { 1.0L % 2; }\n",
+    "void f(void) { 1.0L << 2; }\n",
+  };
+  static int columns[] = {20, 20, 20, 20, 20, 20, 21, 21};
+
+  for (int i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++) {
+    int before = errors;
+    LibcpToken *t = libcp_tokenize_buffer(ctx, "<libtest>", bad[i]);
+    if (!t)
+      return 1;
+    t = libcp_preprocess(ctx, t);
+    LibcpNode *ast = t ? libcp_parse(ctx, t) : NULL;
+    if (!ast || libcp_context_failed(ctx))
+      return 1;
+    if (libcp_sema(ctx, ast) != NULL)
+      return 1;
+    if (!libcp_context_failed(ctx) || errors != before + 1)
+      return 1;
+    if (!last_message || strcmp(last_message, "invalid expression") != 0)
+      return 1;
+    if (last_line != 1 || last_column != columns[i])
+      return 1;
+    libcp_context_reset(ctx);
+  }
+
+  int before = errors;
+  LibcpObj *prog = NULL;
+  if (!compile(ctx,
+               "void f(void) {\n"
+               "  int a, b;\n"
+               "  double d;\n"
+               "  a = a % b;\n"
+               "  a = a & b;\n"
+               "  a = a | b;\n"
+               "  a = a ^ b;\n"
+               "  a = a << 1;\n"
+               "  a = a >> 1;\n"
+               "  d = d * d;\n"
+               "}\n",
+               &prog) ||
+      !prog)
+    return 1;
+  if (libcp_context_failed(ctx) || errors != before)
+    return 1;
+  libcp_context_reset(ctx);
+  return 0;
+}
+
 // Two contexts in one thread: a diagnostic callback of one context runs a
 // public entry of the other while the first is unwinding (PLAN L3.4b).
 static LibcpContext *nested_target;
@@ -2105,6 +2230,10 @@ int main(int argc, char **argv) {
   if (check_errors(ctx))
     return 1;
   if (check_sema_lvalue(ctx))
+    return 1;
+  if (check_sema_addr_of(ctx))
+    return 1;
+  if (check_sema_operator_operands(ctx))
     return 1;
   if (check_nested(ctx))
     return 1;

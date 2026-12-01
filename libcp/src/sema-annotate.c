@@ -297,6 +297,30 @@ static void
     libcp_error_tok(ctx, lhs->tok, "not an lvalue");
 }
 
+// `&` 操作数的失败叶子. gen_addr 沿逗号右式与 _Generic 的选择结果下降,
+// 标注期走同一条路径定位要锚的 token, 使 sema 期的诊断与旧 codegen 兜底
+// 逐字节一致 (spec #55 工单 #84).
+static LibcpNode* lvalue_leaf(LibcpNode* node) {
+  while (classify_lvalue(node) == LV_NONE) {
+    if (node->kind == ND_COMMA)
+      node = node->rhs;
+    else if (node->kind == ND_GENERIC)
+      node = node->ctrl.generic_sel;
+    else
+      break;
+  }
+  return node;
+}
+
+// 过渡态例外 (spec #55 工单 #84): gen_addr 今天能物化三种非左值形态的
+// struct/union 结果 - 返回 struct/union 的调用, struct/union 赋值的值
+// 与 struct/union 条件表达式. 地址物化与左值保真由 #82 收线, 届时删除
+// 本例外; 期间它只是零变化归位的兼容, 不是语言规则.
+static bool is_legacy_addr_value(LibcpNode* node) {
+  return (node->kind == ND_FUNCALL || node->kind == ND_ASSIGN || node->kind == ND_COND) &&
+         (node->ty->kind == TY_STRUCT || node->ty->kind == TY_UNION);
+}
+
 // 与指针配对的算术操作数必须是整数, 且指针必须指向对象类型 (C11 6.5.6):
 // 函数指针不得参与算术, 函数指示符 (TY_FUNC, 无 base) 落在两侧皆非数值的
 // 组合里一并被拒. void* 与数组按 GNU 习惯照旧接受 (缩放大小 1 / 元素大小).
@@ -422,10 +446,18 @@ static void annotate_type(LibcpContext* ctx, LibcpNode* node) {
     }
     case ND_MUL:
     case ND_DIV:
+      libcp_usual_arith_conv(ctx, &node->lhs, &node->rhs);
+      node->ty = node->lhs->ty;
+      return;
     case ND_MOD:
     case ND_BITAND:
     case ND_BITOR:
     case ND_BITXOR:
+      // 过渡态 (spec #55 工单 #84): 第 4 层先拒 codegen 今天会诊断的
+      // flonum 形态, 文案与锚点 (运算符 token) 与旧兜底逐字节一致.
+      // 完整的 C11 整数操作数约束 (struct/union/指针/void) 在 #87 收紧.
+      if (libcp_is_flonum(node->lhs->ty) || libcp_is_flonum(node->rhs->ty))
+        libcp_error_tok(ctx, node->tok, "invalid expression");
       libcp_usual_arith_conv(ctx, &node->lhs, &node->rhs);
       node->ty = node->lhs->ty;
       return;
@@ -495,6 +527,11 @@ static void annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_BITNOT:
     case ND_SHL:
     case ND_SHR: {
+      // 过渡态 (spec #55 工单 #84): 移位只拒 flonum 左操作数, 即旧
+      // codegen 会诊断的形态; 右侧 flonum 的洞 (`1 << 2.0` 静默编译)
+      // 归 #87. 文案与锚点 (运算符 token) 与旧兜底逐字节一致.
+      if ((node->kind == ND_SHL || node->kind == ND_SHR) && libcp_is_flonum(node->lhs->ty))
+        libcp_error_tok(ctx, node->tok, "invalid expression");
       // C11 6.5.3.3p3 与 6.5.7p3: 这些操作数适用整数提升, 因此较窄的
       // 左操作数使结果为 `int`. 结果类型是消费者会读取的结论 (`sizeof`,
       // `_Generic`), 而不仅仅是指令选择提示.
@@ -600,6 +637,13 @@ static void annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_ADDR: {
       if (node->lhs->kind == ND_MEMBER && node->lhs->access.member->is_bitfield)
         libcp_error_tok(ctx, node->tok, "cannot take address of bitfield");
+
+      // C11 6.5.3.2p1: `&` 的操作数必须是左值 (或函数指示符). 判定归第
+      // 4 层, 沿逗号右式与 _Generic 选择结果找到失败叶子, 锚点是叶子
+      // 自身的 token - 与旧 codegen 的 gen_addr 兜底逐字节一致.
+      LibcpNode* leaf = lvalue_leaf(node->lhs);
+      if (classify_lvalue(leaf) == LV_NONE && !is_legacy_addr_value(leaf))
+        libcp_error_tok(ctx, leaf->tok, "not an lvalue");
 
       LibcpType* ty = node->lhs->ty;
       if (ty->kind == TY_ARRAY)

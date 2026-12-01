@@ -3,7 +3,7 @@
 # (判定表 A-D; 忠实层收尾线后 B/C/D 的 18 处已移入 sema 层, 其中初始化器的 6 处 (c01-c06)
 # 随工单 #72 迁入 sema-init.c, 成员解析与泛型选择的 6 处 (c07-c11, d03) 随工单 #74 迁入
 # sema-annotate.c, 其余 6 处 (b01-b04, d01, d02) 在 sema.c; parse 现仅剩判定表 A 的 15 处),
-# sema 判定表 E 错误路径, 以及夹在降级代码里的 39 处检查的 "stderr 文案 + 插入符位置". 每个用例 = 一个
+# sema 判定表 E 错误路径, 以及夹在降级代码里的 57 处检查的 "stderr 文案 + 插入符位置". 每个用例 = 一个
 # 编译失败的独立源码片段 + 期望的 stderr 原文; 运行时在临时目录里以 <用例名>.c 编译,
 # stderr 与期望逐字节 diff.
 #
@@ -20,16 +20,18 @@
 # error_tok(B/C/D 18 处此后移入 sema 层, 初始化器的 6 处 (c01-c06) 现于 sema-init.c,
 # 成员解析与泛型选择的 6 处 (c07-c11, d03) 现于 sema-annotate.c);
 # 判定表 E 10 处中的 9 处, 另加 e11/e12(C2 审计修复的 enum 常量越界诊断:
-# 显式值与隐式递增各一例) 与 e13(for-init 链的同名重复声明); f 系列 39 处
+# 显式值与隐式递增各一例) 与 e13(for-init 链的同名重复声明); f 系列 57 处
 # (A0.1 的 9 处, 夹在降级里的检查; 2026-09-29 基线缺陷修复随修锁定的 f10/f11;
 # 2026-10-19 审计修复的 f12; 2026-11-25 审计修复的 f13-f16: sema 通用左值检查;
 # f17/f18: TY_VLA 与 TY_FUNC 拒绝路径; 2026-11-28 接受性收紧的 f19-f31: 指针
 # 算术的整数操作数与对象指针约束, spec #51 工单 #53; 同日下标与裸加减同规的
 # f32-f34, 工单 #54; 同日 review 补锁的 f35-f39: 判定已同规但未锁例的
-# 复合减 flonum, 函数指针加减与 struct 相加);
+# 复合减 flonum, 函数指针加减与 struct 相加); 2026-12-01 零变化归位的
+# f40-f57: `&` 非左值与六个运算符的 flonum 操作数随 spec #55 工单 #84
+# 移入 sema;
 # g 系列 11 处 (2026-10-19 审计修复: u8 拼接与位域宽度
 # 校验; 2026-10-20 审计修复: struct/union tag 重定义; 2026-10-21 审计修复: 整数常量
-# 溢出诊断). 合计 96 例. 唯一未覆盖: sema.c 的 "redeclared as a different kind of
+# 溢出诊断). 合计 114 例. 唯一未覆盖: sema.c 的 "redeclared as a different kind of
 # symbol" - find_func 只返回 is_function 为真的对象, 该守卫恒假, 当前树中不可达.
 # 另: 文件域 "void x;" 当前被接受(无检查), 亦无用例.
 #
@@ -490,7 +492,7 @@ e13_for_init_redefinition.c:1: int main() { for (int i = 0, i = 1; ; ) ; }
                                                             ^ redefinition of i
 WANT
 
-# ---- f 系列: 夹在降级代码里的检查 (18 处, PLAN A0.1 + 基线缺陷与审计修复) ----
+# ---- f 系列: 夹在降级代码里的检查 (57 处, PLAN A0.1 + 基线缺陷与审计修复 + spec #55 零变化归位) ----
 # 这些诊断的 error_tok 今天位于本线要搬进 codegen 的降级路径上或紧挨着它, 而检查本身
 # 按判据 2 必须留在 sema. 搬运前先把 "文案 + 锚点" 锁住, 否则丢掉或漂移都不会被任何
 # 闸门看见(语料里只有合法 C). 对应关系:
@@ -902,6 +904,176 @@ SNIP
 expect f39_sub_func_ptr_func_ptr <<'WANT'
 f39_sub_func_ptr_func_ptr.c:2: void f(void) { void (*fp)(void) = foo; void (*fq)(void) = foo; fp - fq; }
                                                                                                  ^ invalid operands
+WANT
+
+# f40-f57: 2026-12-01 零变化归位 (spec #55 工单 #84): `&` 非左值与
+# `% & | ^ << >>` 的 flonum 操作数改由 sema 在标注期拒绝, 文案, 锚点与
+# 退出码与旧 codegen 兜底逐字节一致. f40-f45 覆盖字面量, 二元式, 条件式,
+# 赋值, 调用与 cast, 锚点是失败叶子自身的 token (`+`, `?`, `=` 与调用的
+# `)`, cast 的 `(`); f46-f57 是六个运算符的 double / long double 代表
+# 形态, 锚点为运算符 token. 移位右侧的 flonum 洞 (`1 << 2.0`) 归 #87,
+# 不在本组.
+snippet f40_addr_of_literal <<'SNIP'
+int main() { int *p = &1; }
+SNIP
+
+expect f40_addr_of_literal <<'WANT'
+f40_addr_of_literal.c:1: int main() { int *p = &1; }
+                                                ^ not an lvalue
+WANT
+
+snippet f41_addr_of_binary <<'SNIP'
+int main() { int a, b; int *p = &(a + b); }
+SNIP
+
+expect f41_addr_of_binary <<'WANT'
+f41_addr_of_binary.c:1: int main() { int a, b; int *p = &(a + b); }
+                                                            ^ not an lvalue
+WANT
+
+snippet f42_addr_of_conditional <<'SNIP'
+int main() { int a, b, c; int *p = &(a ? b : c); }
+SNIP
+
+expect f42_addr_of_conditional <<'WANT'
+f42_addr_of_conditional.c:1: int main() { int a, b, c; int *p = &(a ? b : c); }
+                                                                    ^ not an lvalue
+WANT
+
+snippet f43_addr_of_assignment <<'SNIP'
+int main() { int a; int *p = &(a = 1); }
+SNIP
+
+expect f43_addr_of_assignment <<'WANT'
+f43_addr_of_assignment.c:1: int main() { int a; int *p = &(a = 1); }
+                                                             ^ not an lvalue
+WANT
+
+snippet f44_addr_of_call <<'SNIP'
+int f(void);
+int main() { int *p = &f(); }
+SNIP
+
+expect f44_addr_of_call <<'WANT'
+f44_addr_of_call.c:2: int main() { int *p = &f(); }
+                                               ^ not an lvalue
+WANT
+
+snippet f45_addr_of_cast <<'SNIP'
+int main() { int a; int *p = &(int)a; }
+SNIP
+
+expect f45_addr_of_cast <<'WANT'
+f45_addr_of_cast.c:1: int main() { int a; int *p = &(int)a; }
+                                                    ^ not an lvalue
+WANT
+
+snippet f46_mod_double <<'SNIP'
+void f(void) { 1.0 % 2; }
+SNIP
+
+expect f46_mod_double <<'WANT'
+f46_mod_double.c:1: void f(void) { 1.0 % 2; }
+                                       ^ invalid expression
+WANT
+
+snippet f47_bitand_double <<'SNIP'
+void f(void) { 1.0 & 2; }
+SNIP
+
+expect f47_bitand_double <<'WANT'
+f47_bitand_double.c:1: void f(void) { 1.0 & 2; }
+                                          ^ invalid expression
+WANT
+
+snippet f48_bitor_double <<'SNIP'
+void f(void) { 1.0 | 2; }
+SNIP
+
+expect f48_bitor_double <<'WANT'
+f48_bitor_double.c:1: void f(void) { 1.0 | 2; }
+                                         ^ invalid expression
+WANT
+
+snippet f49_bitxor_double <<'SNIP'
+void f(void) { 1.0 ^ 2; }
+SNIP
+
+expect f49_bitxor_double <<'WANT'
+f49_bitxor_double.c:1: void f(void) { 1.0 ^ 2; }
+                                          ^ invalid expression
+WANT
+
+snippet f50_shl_double <<'SNIP'
+void f(void) { 1.0 << 2; }
+SNIP
+
+expect f50_shl_double <<'WANT'
+f50_shl_double.c:1: void f(void) { 1.0 << 2; }
+                                       ^ invalid expression
+WANT
+
+snippet f51_shr_double <<'SNIP'
+void f(void) { 1.0 >> 2; }
+SNIP
+
+expect f51_shr_double <<'WANT'
+f51_shr_double.c:1: void f(void) { 1.0 >> 2; }
+                                       ^ invalid expression
+WANT
+
+snippet f52_mod_ldouble <<'SNIP'
+void f(void) { 1.0L % 2; }
+SNIP
+
+expect f52_mod_ldouble <<'WANT'
+f52_mod_ldouble.c:1: void f(void) { 1.0L % 2; }
+                                         ^ invalid expression
+WANT
+
+snippet f53_bitand_ldouble <<'SNIP'
+void f(void) { 1.0L & 2; }
+SNIP
+
+expect f53_bitand_ldouble <<'WANT'
+f53_bitand_ldouble.c:1: void f(void) { 1.0L & 2; }
+                                            ^ invalid expression
+WANT
+
+snippet f54_bitor_ldouble <<'SNIP'
+void f(void) { 1.0L | 2; }
+SNIP
+
+expect f54_bitor_ldouble <<'WANT'
+f54_bitor_ldouble.c:1: void f(void) { 1.0L | 2; }
+                                           ^ invalid expression
+WANT
+
+snippet f55_bitxor_ldouble <<'SNIP'
+void f(void) { 1.0L ^ 2; }
+SNIP
+
+expect f55_bitxor_ldouble <<'WANT'
+f55_bitxor_ldouble.c:1: void f(void) { 1.0L ^ 2; }
+                                            ^ invalid expression
+WANT
+
+snippet f56_shl_ldouble <<'SNIP'
+void f(void) { 1.0L << 2; }
+SNIP
+
+expect f56_shl_ldouble <<'WANT'
+f56_shl_ldouble.c:1: void f(void) { 1.0L << 2; }
+                                         ^ invalid expression
+WANT
+
+snippet f57_shr_ldouble <<'SNIP'
+void f(void) { 1.0L >> 2; }
+SNIP
+
+expect f57_shr_ldouble <<'WANT'
+f57_shr_ldouble.c:1: void f(void) { 1.0L >> 2; }
+                                         ^ invalid expression
 WANT
 
 # ---- g 系列: 2026-10-19 审计修复的新检查 (11 处) ----
