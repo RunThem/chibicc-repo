@@ -1907,9 +1907,9 @@ static int check_sema_addr_of(LibcpContext *ctx) {
 // #55, tickets #84, #86 and #87): the operator-token anchor matches the old
 // codegen fallthroughs, and the message is the canonical acceptance text
 // `invalid operands` (ticket #86). C11 requires both operands to be
-// integers, so flonum, struct, union, pointer and void operands are
-// rejected without a codegen pass. Valid integer forms of all six
-// operators and ordinary flonum arithmetic still pass.
+// integers, so flonum, struct, union, pointer, array, function designator,
+// VLA and void operands are rejected without a codegen pass. Valid integer
+// forms of all six operators and ordinary flonum arithmetic still pass.
 static int check_sema_operator_operands(LibcpContext *ctx) {
   static char *bad[] = {
     "void f(void) { 1.0 % 2; }\n",
