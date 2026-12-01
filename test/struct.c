@@ -181,13 +181,13 @@ int main() {
 
   // A cast to the same struct type is a no-op in the emitter, so the dot
   // access below must materialize the cast operand's address; the cast
-  // rvalue itself contributes that address (T4 #85).
+  // rvalue itself contributes that address (spec #55 T4).
   ASSERT(1234, ({ struct RvCast { int a; int b; } s; s.a = 12; s.b = 34;
                   ((struct RvCast)s).a * 100 + ((struct RvCast)s).b; }));
 
   // A GNU statement expression whose last expression is a struct value
   // leaves that value's address in rax; the dot access on the statement
-  // expression rvalue reads through it (T4 #85).
+  // expression rvalue reads through it (spec #55 T4).
   ASSERT(3421, ({ struct RvStmt { int a; int b; } s; s.a = 34; s.b = 21;
                   ({ s; }).a * 100 + ({ s; }).b; }));
 

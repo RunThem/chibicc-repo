@@ -20,7 +20,7 @@
 # error_tok(B/C/D 18 处此后移入 sema 层, 初始化器的 6 处 (c01-c06) 现于 sema-init.c,
 # 成员解析与泛型选择的 6 处 (c07-c11, d03) 现于 sema-annotate.c);
 # 判定表 E 10 处中的 9 处, 另加 e11/e12(C2 审计修复的 enum 常量越界诊断:
-# 显式值与隐式递增各一例) 与 e13(for-init 链的同名重复声明); f 系列 66 处
+# 显式值与隐式递增各一例) 与 e13(for-init 链的同名重复声明); f 系列 74 处
 # (A0.1 的 9 处, 夹在降级里的检查; 2026-09-29 基线缺陷修复随修锁定的 f10/f11;
 # 2026-10-19 审计修复的 f12; 2026-11-25 审计修复的 f13-f16: sema 通用左值检查;
 # f17/f18: TY_VLA 与 TY_FUNC 拒绝路径; 2026-11-28 接受性收紧的 f19-f31: 指针
@@ -30,10 +30,12 @@
 # f40-f57: `&` 非左值与六个运算符的 flonum 操作数随 spec #55 工单 #84
 # 移入 sema; 工单 #86 把六个运算符的文案切为 `invalid operands`; 工单
 # #87 按 C11 补全整数操作数约束, f58-f66 逐个锁定 struct, union, 指针,
-# 数组, 函数指示符, VLA, void 与移位右侧 flonum 的拒绝;
+# 数组, 函数指示符, VLA, void 与移位右侧 flonum 的拒绝; T4 的 review 补锁
+# f67-f74: `&` 例外集合的负侧, gen_addr 的 cast 形态限制与零变化归位的
+# 有意偏差;
 # g 系列 11 处 (2026-10-19 审计修复: u8 拼接与位域宽度
 # 校验; 2026-10-20 审计修复: struct/union tag 重定义; 2026-10-21 审计修复: 整数常量
-# 溢出诊断). 合计 123 例. 唯一未覆盖: sema.c 的 "redeclared as a different kind of
+# 溢出诊断). 合计 131 例. 唯一未覆盖: sema.c 的 "redeclared as a different kind of
 # symbol" - find_func 只返回 is_function 为真的对象, 该守卫恒假, 当前树中不可达.
 # 另: 文件域 "void x;" 当前被接受(无检查), 亦无用例.
 #
@@ -1164,6 +1166,84 @@ SNIP
 expect f66_shift_rhs_double <<'WANT'
 f66_shift_rhs_double.c:1: void f(void) { 1 << 2.0; }
                                            ^ invalid operands
+WANT
+
+# f67-f74: 2026-12-01 T4 code-review 补锁 (spec #55 工单 #85). f67-f69
+# 锁定 #84 声明的 `&` 例外集合的负侧: 语句表达式与同型 struct cast 不是
+# C11 左值, 归 #82; f70-f71 锁定 gen_addr 的 cast 形态限制, 整数与跨
+# struct 转换的成员访问回到用户诊断, 转换本身的检查归 #91; f72-f74 锁定
+# 零变化归位的有意偏差, `&` 检查在未求值上下文与初始化器中也更早报
+# `not an lvalue`.
+snippet f67_addr_of_stmt_expr <<'SNIP'
+int main() { int a; void *p = &({ a; }); }
+SNIP
+
+expect f67_addr_of_stmt_expr <<'WANT'
+f67_addr_of_stmt_expr.c:1: int main() { int a; void *p = &({ a; }); }
+                                                          ^ not an lvalue
+WANT
+
+snippet f68_addr_of_same_struct_cast <<'SNIP'
+struct S { int a; }; int main(void) { struct S s; void *p = &((struct S)s); }
+SNIP
+
+expect f68_addr_of_same_struct_cast <<'WANT'
+f68_addr_of_same_struct_cast.c:1: struct S { int a; }; int main(void) { struct S s; void *p = &((struct S)s); }
+                                                                                                ^ not an lvalue
+WANT
+
+snippet f69_addr_of_struct_stmt_expr <<'SNIP'
+struct S { int a; }; int main(void) { struct S s; void *p = &({ s; }); }
+SNIP
+
+expect f69_addr_of_struct_stmt_expr <<'WANT'
+f69_addr_of_struct_stmt_expr.c:1: struct S { int a; }; int main(void) { struct S s; void *p = &({ s; }); }
+                                                                                               ^ not an lvalue
+WANT
+
+snippet f70_member_of_int_cast <<'SNIP'
+struct S { int a; }; int main(void) { return ((struct S)1).a; }
+SNIP
+
+expect f70_member_of_int_cast <<'WANT'
+f70_member_of_int_cast.c:1: struct S { int a; }; int main(void) { return ((struct S)1).a; }
+                                                                          ^ not an lvalue
+WANT
+
+snippet f71_member_of_other_struct_cast <<'SNIP'
+struct A { int a; int b; }; struct B { int x; int y; }; int main(void) { struct A v = {0}; return ((struct B)v).y; }
+SNIP
+
+expect f71_member_of_other_struct_cast <<'WANT'
+f71_member_of_other_struct_cast.c:1: struct A { int a; int b; }; struct B { int x; int y; }; int main(void) { struct A v = {0}; return ((struct B)v).y; }
+                                                                                                                                        ^ not an lvalue
+WANT
+
+snippet f72_addr_of_binary_in_sizeof <<'SNIP'
+int a; long s = sizeof(&(a + a));
+SNIP
+
+expect f72_addr_of_binary_in_sizeof <<'WANT'
+f72_addr_of_binary_in_sizeof.c:1: int a; long s = sizeof(&(a + a));
+                                                             ^ not an lvalue
+WANT
+
+snippet f73_addr_of_binary_in_generic <<'SNIP'
+int a; int g = _Generic(&(a + a), int *: 1, default: 2);
+SNIP
+
+expect f73_addr_of_binary_in_generic <<'WANT'
+f73_addr_of_binary_in_generic.c:1: int a; int g = _Generic(&(a + a), int *: 1, default: 2);
+                                                               ^ not an lvalue
+WANT
+
+snippet f74_addr_of_binary_in_initializer <<'SNIP'
+int x, y; int *p = &(x + y);
+SNIP
+
+expect f74_addr_of_binary_in_initializer <<'WANT'
+f74_addr_of_binary_in_initializer.c:1: int x, y; int *p = &(x + y);
+                                                              ^ not an lvalue
 WANT
 
 # ---- g 系列: 2026-10-19 审计修复的新检查 (11 处) ----
