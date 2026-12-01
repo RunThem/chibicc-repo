@@ -377,6 +377,16 @@ static void gen_addr(LibcpContext* ctx, LibcpNode* node) {
         return;
       }
       break;
+    case ND_CAST:
+    case ND_STMT_EXPR:
+      // struct/union 值的显式 cast 与语句表达式都在 %rax 留下对象地址:
+      // 同型的 cast 在发射器里是空操作, 语句表达式的最后一条表达式语句
+      // 已经算出值. 成员访问需要这个地址 (T4 #85).
+      if (node->ty->kind == TY_STRUCT || node->ty->kind == TY_UNION) {
+        gen_expr(ctx, node);
+        return;
+      }
+      break;
     case ND_VLA_PTR: println("  lea %d(%%rbp), %%rax", obj_offset(node->decl.var)); return;
   }
 
