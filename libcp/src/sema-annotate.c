@@ -357,19 +357,17 @@ bool libcp_sema_arith_operands_accepted(LibcpContext* ctx,
 // `% & | ^ << >>` 的操作数被 C11 约束为整数类型 (6.5.5p2, 6.5.6p2,
 // 6.5.7p3, 6.5.10p2, 6.5.11p3, 6.5.12). 判定在常规算术转换之前, 针对
 // 原始操作数类型; 非法时锚运算符 token, 文案与其他接受性检查一致.
-// spec #55 工单 #87 按操作数族逐项收紧: 当前拒绝 flonum, struct, union,
-// 指针, void, 以及会在表达式中转换成指针的数组与函数指示符. 移位右侧
-// 的 flonum 洞 (`1 << 2.0` 静默编译) 由本工单的收尾提交关闭, 因此
-// `check_rhs_flonum` 只在位运算上为真.
+// struct, union, 指针, void, flonum, 以及会在表达式中转换成指针的数组
+// 与函数指示符都在两侧被拒 (spec #55 工单 #87).
 static bool rejected_bitwise_operand(LibcpType* ty) {
   LibcpTypeKind k = ty->kind;
   return k == TY_STRUCT || k == TY_UNION || k == TY_PTR || k == TY_ARRAY || k == TY_VLA ||
          k == TY_FUNC || k == TY_VOID;
 }
 
-static void check_bitwise_operands(LibcpContext* ctx, LibcpNode* node, bool check_rhs_flonum) {
+static void check_bitwise_operands(LibcpContext* ctx, LibcpNode* node) {
   if (rejected_bitwise_operand(node->lhs->ty) || rejected_bitwise_operand(node->rhs->ty) ||
-      libcp_is_flonum(node->lhs->ty) || (check_rhs_flonum && libcp_is_flonum(node->rhs->ty)))
+      libcp_is_flonum(node->lhs->ty) || libcp_is_flonum(node->rhs->ty))
     libcp_error_tok(ctx, node->tok, "invalid operands");
 }
 
@@ -476,7 +474,7 @@ static void annotate_type(LibcpContext* ctx, LibcpNode* node) {
       // 类型. 检查在常规算术转换之前完成, 锚运算符 token (spec #55
       // 工单 #84 归位, #86 统一切换为 `invalid operands`, #87 补全
       // struct 等非整数类).
-      check_bitwise_operands(ctx, node, true);
+      check_bitwise_operands(ctx, node);
       libcp_usual_arith_conv(ctx, &node->lhs, &node->rhs);
       node->ty = node->lhs->ty;
       return;
@@ -550,10 +548,10 @@ static void annotate_type(LibcpContext* ctx, LibcpNode* node) {
       return;
     case ND_SHL:
     case ND_SHR:
-      // C11 6.5.7p3: 两侧都必须是整数类型. 与位运算共用判定, 检查在
-      // 常规算术转换之前, 锚运算符 token. 右侧的 flonum 洞
-      // (`1 << 2.0` 静默编译) 由本工单的收尾提交关闭, 当前只查左侧.
-      check_bitwise_operands(ctx, node, false);
+      // C11 6.5.7p3: 两侧都必须是整数类型, 移位的右侧同样受约束
+      // (`1 << 2.0` 不再是静默编译的洞). 与位运算共用判定, 检查在
+      // 常规算术转换之前, 锚运算符 token.
+      check_bitwise_operands(ctx, node);
       // C11 6.5.3.3p3 与 6.5.7p3: 这些操作数适用整数提升, 因此较窄的
       // 左操作数使结果为 `int`. 结果类型是消费者会读取的结论 (`sizeof`,
       // `_Generic`), 而不仅仅是指令选择提示.
