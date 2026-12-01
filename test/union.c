@@ -31,6 +31,21 @@ int main() {
   ASSERT(5, ({ struct { struct { union { int a; }; }; } x = { .a = 5 }; x.a; }));
   ASSERT(6, ({ union { union { int a; float b; }; } x = { .a = 6 }; x.a; }));
 
+  // A union rvalue materializes its address the same way a struct rvalue
+  // does; the nested struct member adds a nonzero offset to that address
+  // (T4 #85).
+  ASSERT(0x51, ({ union RvCast { int a; char b[4]; } u; u.a = 0x51;
+                  ((union RvCast)u).a; }));
+  ASSERT(7, ({ union RvCastN { struct { int x; int y; } s; long l; } u;
+               u.s.x = 3; u.s.y = 7; ((union RvCastN)u).s.y; }));
+
+  // The same materialization for a statement expression: its last
+  // expression leaves the union value's address in rax (T4 #85).
+  ASSERT(0x62, ({ union RvStmt { int a; char b[4]; } u; u.a = 0x62;
+                  ({ u; }).a; }));
+  ASSERT(5, ({ union RvStmtN { struct { int x; int y; } s; long l; } u;
+               u.s.x = 4; u.s.y = 5; ({ u; }).s.y; }));
+
   printf("OK\n");
   return 0;
 }
