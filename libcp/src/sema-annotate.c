@@ -312,10 +312,12 @@ static LibcpNode* lvalue_leaf(LibcpNode* node) {
   return node;
 }
 
-// 过渡态例外 (spec #55 工单 #84): gen_addr 今天能物化三种非左值形态的
-// struct/union 结果 - 返回 struct/union 的调用, struct/union 赋值的值
-// 与 struct/union 条件表达式. 地址物化与左值保真由 #82 收线, 届时删除
-// 本例外; 期间它只是零变化归位的兼容, 不是语言规则.
+// 过渡态例外 (spec #55 工单 #84): gen_addr 今天能物化五种非左值形态的
+// struct/union 结果 - 返回 struct/union 的调用, struct/union 赋值的值,
+// struct/union 条件表达式, 同型 struct/union 的显式 cast 与语句表达式.
+// 其中只有前三种是零变化归位的 legacy 例外: 显式 cast 与语句表达式不是
+// C11 左值, `&` 不接受它们. 地址物化与左值保真由 #82 收线, 届时删除本
+// 例外; 期间它只是兼容, 不是语言规则.
 static bool is_legacy_addr_value(LibcpNode* node) {
   return (node->kind == ND_FUNCALL || node->kind == ND_ASSIGN || node->kind == ND_COND) &&
          (node->ty->kind == TY_STRUCT || node->ty->kind == TY_UNION);

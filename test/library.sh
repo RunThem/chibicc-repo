@@ -1780,22 +1780,20 @@ static int check_errors(LibcpContext *ctx) {
   return 0;
 }
 
-// libcp_sema alone must reject scalar non-lvalues as assignment targets
-// (issue #32): plain assignment, compound assignment and ++/-- share one
-// check, so no codegen pass is needed to see the diagnostic. The anchor
-// is the left operand (column 14 in every snippet below), and valid
-// lvalues - variable, dereference, member and subscript - still pass.
-static int check_sema_lvalue(LibcpContext *ctx) {
-  static char *bad[] = {
-    "int main() { 1 = 2; }\n",
-    "int main() { 1 += 2; }\n",
-    "int main() { 1++; }\n",
-    "int main() { 1--; }\n",
-  };
+// A sema-only diagnostic case: source, expected message and anchor. Running
+// tokenize -> preprocess -> parse -> sema must yield exactly one diagnostic
+// with this text and position, proving the check does not need codegen.
+typedef struct {
+  char *src;
+  char *message;
+  int line;
+  int column;
+} SemaDiagCase;
 
-  for (int i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++) {
+static int check_sema_diag_cases(LibcpContext *ctx, SemaDiagCase *cases, int count) {
+  for (int i = 0; i < count; i++) {
     int before = errors;
-    LibcpToken *t = libcp_tokenize_buffer(ctx, "<libtest>", bad[i]);
+    LibcpToken *t = libcp_tokenize_buffer(ctx, "<libtest>", cases[i].src);
     if (!t)
       return 1;
     t = libcp_preprocess(ctx, t);
@@ -1806,12 +1804,30 @@ static int check_sema_lvalue(LibcpContext *ctx) {
       return 1;
     if (!libcp_context_failed(ctx) || errors != before + 1)
       return 1;
-    if (!last_message || strcmp(last_message, "not an lvalue") != 0)
+    if (!last_message || strcmp(last_message, cases[i].message) != 0)
       return 1;
-    if (last_line != 1 || last_column != 14)
+    if (last_line != cases[i].line || last_column != cases[i].column)
       return 1;
     libcp_context_reset(ctx);
   }
+  return 0;
+}
+
+// libcp_sema alone must reject scalar non-lvalues as assignment targets
+// (issue #32): plain assignment, compound assignment and ++/-- share one
+// check, so no codegen pass is needed to see the diagnostic. The anchor
+// is the left operand (column 14 in every snippet below), and valid
+// lvalues - variable, dereference, member and subscript - still pass.
+static int check_sema_lvalue(LibcpContext *ctx) {
+  static SemaDiagCase bad[] = {
+    {"int main() { 1 = 2; }\n", "not an lvalue", 1, 14},
+    {"int main() { 1 += 2; }\n", "not an lvalue", 1, 14},
+    {"int main() { 1++; }\n", "not an lvalue", 1, 14},
+    {"int main() { 1--; }\n", "not an lvalue", 1, 14},
+  };
+
+  if (check_sema_diag_cases(ctx, bad, (int)(sizeof(bad) / sizeof(bad[0]))))
+    return 1;
 
   int before = errors;
   LibcpObj *prog = NULL;
@@ -1844,55 +1860,55 @@ static int check_sema_lvalue(LibcpContext *ctx) {
 // #84): parse + sema report the same message and anchor as the old
 // codegen fallthrough, so no codegen pass is needed. The anchor is the
 // failing leaf's token - the literal, the operator, the `?`, the `=`,
-// the `)` of the call and the `(` of the cast - and valid lvalues
-// (variable, member, subscript, comma result and _Generic selected
-// result) still pass.
+// the `)` of the call, the `(` of the cast, the `(` of `({` or of a
+// struct cast. Statement expressions and struct casts are not C11
+// lvalues; #82 owns any change. The three legacy struct/union rvalue
+// forms (call, assignment, conditional) are still accepted before #82,
+// and valid lvalues (variable, member, subscript, comma result and
+// _Generic selected result) pass.
 static int check_sema_addr_of(LibcpContext *ctx) {
-  static char *bad[] = {
-    "int main() { int *p = &1; }\n",
-    "int main() { int a, b; int *p = &(a + b); }\n",
-    "int main() { int a, b, c; int *p = &(a ? b : c); }\n",
-    "int main() { int a; int *p = &(a = 1); }\n",
-    "int f(void);\nint main() { int *p = &f(); }\n",
-    "int main() { int a; int *p = &(int)a; }\n",
+  static SemaDiagCase bad[] = {
+    {"int main() { int *p = &1; }\n", "not an lvalue", 1, 24},
+    {"int main() { int a, b; int *p = &(a + b); }\n", "not an lvalue", 1, 37},
+    {"int main() { int a, b, c; int *p = &(a ? b : c); }\n", "not an lvalue", 1, 40},
+    {"int main() { int a; int *p = &(a = 1); }\n", "not an lvalue", 1, 34},
+    {"int f(void);\nint main() { int *p = &f(); }\n", "not an lvalue", 2, 26},
+    {"int main() { int a; int *p = &(int)a; }\n", "not an lvalue", 1, 31},
+    {"int main() { int a; void *p = &({ a; }); }\n", "not an lvalue", 1, 32},
+    {"struct S { int a; }; int main(void) { struct S s; void *p = &((struct S)s); }\n",
+     "not an lvalue", 1, 63},
+    {"struct S { int a; }; int main(void) { struct S s; void *p = &({ s; }); }\n",
+     "not an lvalue", 1, 62},
   };
-  static int lines[] = {1, 1, 1, 1, 2, 1};
-  static int columns[] = {24, 37, 40, 34, 26, 31};
 
-  for (int i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++) {
-    int before = errors;
-    LibcpToken *t = libcp_tokenize_buffer(ctx, "<libtest>", bad[i]);
-    if (!t)
-      return 1;
-    t = libcp_preprocess(ctx, t);
-    LibcpNode *ast = t ? libcp_parse(ctx, t) : NULL;
-    if (!ast || libcp_context_failed(ctx))
-      return 1;
-    if (libcp_sema(ctx, ast) != NULL)
-      return 1;
-    if (!libcp_context_failed(ctx) || errors != before + 1)
-      return 1;
-    if (!last_message || strcmp(last_message, "not an lvalue") != 0)
-      return 1;
-    if (last_line != lines[i] || last_column != columns[i])
-      return 1;
-    libcp_context_reset(ctx);
-  }
+  if (check_sema_diag_cases(ctx, bad, (int)(sizeof(bad) / sizeof(bad[0]))))
+    return 1;
 
   int before = errors;
   LibcpObj *prog = NULL;
   if (!compile(ctx,
                "static int g;\n"
                "struct S { int a; };\n"
+               "union U { int a; };\n"
+               "struct S fs(void);\n"
+               "union U fu(void);\n"
                "int f(int *p, struct S *sp, int *arr) {\n"
-               "  struct S v;\n"
+               "  struct S v, w;\n"
+               "  union U x, y;\n"
+               "  int c = 1;\n"
                "  int *a = &g;\n"
                "  int *b = &sp->a;\n"
-               "  int *c = &v.a;\n"
-               "  int *d = &arr[0];\n"
-               "  int *e = &(0, g);\n"
-               "  int *h = &_Generic(1, int: g);\n"
-               "  return *a + *b + *c + *d + *e + *h;\n"
+               "  int *d = &v.a;\n"
+               "  int *e = &arr[0];\n"
+               "  int *h = &(0, g);\n"
+               "  int *i = &_Generic(1, int: g);\n"
+               "  void *m1 = &fs();\n"
+               "  void *m2 = &(v = w);\n"
+               "  void *m3 = &(c ? v : w);\n"
+               "  void *m4 = &fu();\n"
+               "  void *m5 = &(x = y);\n"
+               "  void *m6 = &(c ? x : y);\n"
+               "  return (*a + *b + *d + *e + *h + *i) && m1 && m2 && m3 && m4 && m5 && m6;\n"
                "}\n",
                &prog) ||
       !prog)

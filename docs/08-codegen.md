@@ -200,6 +200,8 @@ void codegen(LibcpContext *ctx, LibcpObj *prog, FILE *out) {
 | `while` | `gen_stmt` 按循环发射 |
 | `break` / `continue` | 发射侧环境标签栈 |
 | `int x = e;` | `gen_stmt(ND_DECL)` 就地摊成初始化链 |
+| `((struct S)s).x` | 同型 struct/union 显式 cast 在 `gen_addr` 里是空操作, 直接取操作数留在 `%rax` 的地址; 跨类型 cast 不是无操作, 报 `not an lvalue` (ticket #85; 转换本身的检查归 #91) |
+| `({ s; }).x` | 语句表达式的最后一条表达式语句已把 struct/union 值的地址留在 `%rax`, `gen_addr` 直接取用; `&` 不接受语句表达式, 它不是 C11 左值 (归 #82) |
 | `p + 1` | `gen_expr` 顶部 `new_add` 缩放 |
 
 ### 8.6.4 目标平台假设
