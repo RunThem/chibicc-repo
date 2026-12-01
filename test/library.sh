@@ -1904,8 +1904,9 @@ static int check_sema_addr_of(LibcpContext *ctx) {
 }
 
 // libcp_sema alone must reject flonum operands of `% & | ^ << >>` (spec
-// #55, ticket #84): the message and the operator-token anchor match the
-// old codegen fallthroughs, both for double and long double. Valid
+// #55, tickets #84 and #86): the operator-token anchor matches the old
+// codegen fallthroughs, and the message is the canonical acceptance text
+// `invalid operands` (ticket #86), both for double and long double. Valid
 // integer forms of all six operators and ordinary flonum arithmetic
 // still pass. The flonum right operand of a shift stays accepted until
 // #87 completes the C11 constraints.
@@ -1935,7 +1936,7 @@ static int check_sema_operator_operands(LibcpContext *ctx) {
       return 1;
     if (!libcp_context_failed(ctx) || errors != before + 1)
       return 1;
-    if (!last_message || strcmp(last_message, "invalid expression") != 0)
+    if (!last_message || strcmp(last_message, "invalid operands") != 0)
       return 1;
     if (last_line != 1 || last_column != columns[i])
       return 1;

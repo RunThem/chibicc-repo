@@ -28,7 +28,7 @@
 # f32-f34, 工单 #54; 同日 review 补锁的 f35-f39: 判定已同规但未锁例的
 # 复合减 flonum, 函数指针加减与 struct 相加); 2026-12-01 零变化归位的
 # f40-f57: `&` 非左值与六个运算符的 flonum 操作数随 spec #55 工单 #84
-# 移入 sema;
+# 移入 sema; 工单 #86 把六个运算符的文案切为 `invalid operands`;
 # g 系列 11 处 (2026-10-19 审计修复: u8 拼接与位域宽度
 # 校验; 2026-10-20 审计修复: struct/union tag 重定义; 2026-10-21 审计修复: 整数常量
 # 溢出诊断). 合计 114 例. 唯一未覆盖: sema.c 的 "redeclared as a different kind of
@@ -907,12 +907,13 @@ f39_sub_func_ptr_func_ptr.c:2: void f(void) { void (*fp)(void) = foo; void (*fq)
 WANT
 
 # f40-f57: 2026-12-01 零变化归位 (spec #55 工单 #84): `&` 非左值与
-# `% & | ^ << >>` 的 flonum 操作数改由 sema 在标注期拒绝, 文案, 锚点与
-# 退出码与旧 codegen 兜底逐字节一致. f40-f45 覆盖字面量, 二元式, 条件式,
+# `% & | ^ << >>` 的 flonum 操作数改由 sema 在标注期拒绝, 锚点与退出码与
+# 旧 codegen 兜底逐字节一致. f40-f45 覆盖字面量, 二元式, 条件式,
 # 赋值, 调用与 cast, 锚点是失败叶子自身的 token (`+`, `?`, `=` 与调用的
 # `)`, cast 的 `(`); f46-f57 是六个运算符的 double / long double 代表
-# 形态, 锚点为运算符 token. 移位右侧的 flonum 洞 (`1 << 2.0`) 归 #87,
-# 不在本组.
+# 形态, 锚点为运算符 token, 文案随工单 #86 从旧兜底的 `invalid expression`
+# 切为接受性检查的规范文案 `invalid operands` (接受集合不变). 移位右侧的
+# flonum 洞 (`1 << 2.0`) 归 #87, 不在本组.
 snippet f40_addr_of_literal <<'SNIP'
 int main() { int *p = &1; }
 SNIP
@@ -974,7 +975,7 @@ SNIP
 
 expect f46_mod_double <<'WANT'
 f46_mod_double.c:1: void f(void) { 1.0 % 2; }
-                                       ^ invalid expression
+                                       ^ invalid operands
 WANT
 
 snippet f47_bitand_double <<'SNIP'
@@ -983,7 +984,7 @@ SNIP
 
 expect f47_bitand_double <<'WANT'
 f47_bitand_double.c:1: void f(void) { 1.0 & 2; }
-                                          ^ invalid expression
+                                          ^ invalid operands
 WANT
 
 snippet f48_bitor_double <<'SNIP'
@@ -992,7 +993,7 @@ SNIP
 
 expect f48_bitor_double <<'WANT'
 f48_bitor_double.c:1: void f(void) { 1.0 | 2; }
-                                         ^ invalid expression
+                                         ^ invalid operands
 WANT
 
 snippet f49_bitxor_double <<'SNIP'
@@ -1001,7 +1002,7 @@ SNIP
 
 expect f49_bitxor_double <<'WANT'
 f49_bitxor_double.c:1: void f(void) { 1.0 ^ 2; }
-                                          ^ invalid expression
+                                          ^ invalid operands
 WANT
 
 snippet f50_shl_double <<'SNIP'
@@ -1010,7 +1011,7 @@ SNIP
 
 expect f50_shl_double <<'WANT'
 f50_shl_double.c:1: void f(void) { 1.0 << 2; }
-                                       ^ invalid expression
+                                       ^ invalid operands
 WANT
 
 snippet f51_shr_double <<'SNIP'
@@ -1019,7 +1020,7 @@ SNIP
 
 expect f51_shr_double <<'WANT'
 f51_shr_double.c:1: void f(void) { 1.0 >> 2; }
-                                       ^ invalid expression
+                                       ^ invalid operands
 WANT
 
 snippet f52_mod_ldouble <<'SNIP'
@@ -1028,7 +1029,7 @@ SNIP
 
 expect f52_mod_ldouble <<'WANT'
 f52_mod_ldouble.c:1: void f(void) { 1.0L % 2; }
-                                         ^ invalid expression
+                                         ^ invalid operands
 WANT
 
 snippet f53_bitand_ldouble <<'SNIP'
@@ -1037,7 +1038,7 @@ SNIP
 
 expect f53_bitand_ldouble <<'WANT'
 f53_bitand_ldouble.c:1: void f(void) { 1.0L & 2; }
-                                            ^ invalid expression
+                                            ^ invalid operands
 WANT
 
 snippet f54_bitor_ldouble <<'SNIP'
@@ -1046,7 +1047,7 @@ SNIP
 
 expect f54_bitor_ldouble <<'WANT'
 f54_bitor_ldouble.c:1: void f(void) { 1.0L | 2; }
-                                           ^ invalid expression
+                                           ^ invalid operands
 WANT
 
 snippet f55_bitxor_ldouble <<'SNIP'
@@ -1055,7 +1056,7 @@ SNIP
 
 expect f55_bitxor_ldouble <<'WANT'
 f55_bitxor_ldouble.c:1: void f(void) { 1.0L ^ 2; }
-                                            ^ invalid expression
+                                            ^ invalid operands
 WANT
 
 snippet f56_shl_ldouble <<'SNIP'
@@ -1064,7 +1065,7 @@ SNIP
 
 expect f56_shl_ldouble <<'WANT'
 f56_shl_ldouble.c:1: void f(void) { 1.0L << 2; }
-                                         ^ invalid expression
+                                         ^ invalid operands
 WANT
 
 snippet f57_shr_ldouble <<'SNIP'
@@ -1073,7 +1074,7 @@ SNIP
 
 expect f57_shr_ldouble <<'WANT'
 f57_shr_ldouble.c:1: void f(void) { 1.0L >> 2; }
-                                         ^ invalid expression
+                                         ^ invalid operands
 WANT
 
 # ---- g 系列: 2026-10-19 审计修复的新检查 (11 处) ----
