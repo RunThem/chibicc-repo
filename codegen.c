@@ -1331,6 +1331,10 @@ static void gen_expr(LibcpContext* ctx, LibcpNode* node) {
           println("  movzb %%al, %%rax");
           return;
       }
+
+      // 未处理的节点种类在 sema 的接受性检查后不可达; 违反即内部错误,
+      // 不得继续下降重复求值操作数.
+      driver_unreachable(ctx);
     }
     case TY_LDOUBLE: {
       gen_expr(ctx, node->lhs);
@@ -1360,6 +1364,9 @@ static void gen_expr(LibcpContext* ctx, LibcpNode* node) {
           println("  movzb %%al, %%rax");
           return;
       }
+
+      // 同上一处: 未处理的节点种类不可达, 违反即内部错误.
+      driver_unreachable(ctx);
     }
   }
 
