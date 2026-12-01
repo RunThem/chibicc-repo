@@ -475,7 +475,7 @@ void libcp_sema_bind_ident(LibcpContext *ctx, LibcpNode *node) {
 - `goto` / label 配对.
 - `for` init 声明链中的同名重复声明.
 
-诊断文案与插入符锚点由 `test/diagnostic.sh` 逐字节锁定, 114 例.
+诊断文案与插入符锚点由 `test/diagnostic.sh` 逐字节锁定, 123 例.
 
 ### 7.4.6 全局数据序列化
 
