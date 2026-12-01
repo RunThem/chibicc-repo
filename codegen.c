@@ -64,6 +64,15 @@ static bool is_numeric(LibcpType* ty) {
   return is_integer(ty) || is_flonum(ty);
 }
 
+// 类型身份: 声明与参数类型常是带 origin 的副本, 沿 origin 链还原后再
+// 比较指针. 与库内 libcp_is_compatible 对 struct/union 的判定一致 - 只认
+// 同一个 tag 类型, 不做结构等价.
+static LibcpType* canonical_type(LibcpType* ty) {
+  while (ty->origin)
+    ty = ty->origin;
+  return ty;
+}
+
 // 本消费者本地的工具 (issue #28): 公共面不暴露对齐取整与类型谓词,
 // 它们只服务 codegen 的整形与发射; 格式化与致命诊断在 driver-util.h
 // 里与 main.c 共用.
@@ -372,6 +381,25 @@ static void gen_addr(LibcpContext* ctx, LibcpNode* node) {
       return;
     case ND_ASSIGN:
     case ND_COND:
+      if (node->ty->kind == TY_STRUCT || node->ty->kind == TY_UNION) {
+        gen_expr(ctx, node);
+        return;
+      }
+      break;
+    case ND_CAST:
+      // 只有同型的 struct/union 显式 cast 是发射器里的空操作: 操作数在
+      // %rax 留下的就是对象地址, 成员访问需要这个地址 (ticket #85).
+      // 跨类型的 cast 不是无操作, 也不是 C11 左值, 落到下面的用户诊断
+      // (转换本身是否合法由 #91 在 sema 检查).
+      if ((node->ty->kind == TY_STRUCT || node->ty->kind == TY_UNION) &&
+          canonical_type(node->lhs->ty) == canonical_type(node->ty)) {
+        gen_expr(ctx, node);
+        return;
+      }
+      break;
+    case ND_STMT_EXPR:
+      // 语句表达式的最后一条表达式语句已经算出值, %rax 留下的是对象
+      // 地址; 成员访问需要这个地址 (ticket #85).
       if (node->ty->kind == TY_STRUCT || node->ty->kind == TY_UNION) {
         gen_expr(ctx, node);
         return;
@@ -1304,7 +1332,9 @@ static void gen_expr(LibcpContext* ctx, LibcpNode* node) {
           return;
       }
 
-      driver_error(ctx, node->tok, "invalid expression");
+      // 未处理的节点种类在 sema 的接受性检查后不可达; 违反即内部错误,
+      // 不得继续下降重复求值操作数.
+      driver_unreachable(ctx);
     }
     case TY_LDOUBLE: {
       gen_expr(ctx, node->lhs);
@@ -1335,7 +1365,8 @@ static void gen_expr(LibcpContext* ctx, LibcpNode* node) {
           return;
       }
 
-      driver_error(ctx, node->tok, "invalid expression");
+      // 同上一处: 未处理的节点种类不可达, 违反即内部错误.
+      driver_unreachable(ctx);
     }
   }
 
@@ -1416,7 +1447,7 @@ static void gen_expr(LibcpContext* ctx, LibcpNode* node) {
       return;
   }
 
-  driver_error(ctx, node->tok, "invalid expression");
+  driver_unreachable(ctx);
 }
 
 static void gen_stmt(LibcpContext* ctx, LibcpNode* node) {
@@ -1629,7 +1660,7 @@ static void gen_stmt(LibcpContext* ctx, LibcpNode* node) {
     case ND_ASM: println("  %s", node->asm_.asm_str); return;
   }
 
-  driver_error(ctx, node->tok, "invalid statement");
+  driver_unreachable(ctx);
 }
 
 // shaping pass 的最终形态: 它是 sema 在标注后下降中做过的控制流那一半

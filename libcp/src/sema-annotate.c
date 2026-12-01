@@ -297,6 +297,32 @@ static void
     libcp_error_tok(ctx, lhs->tok, "not an lvalue");
 }
 
+// `&` 操作数的失败叶子. gen_addr 沿逗号右式与 _Generic 的选择结果下降,
+// 标注期走同一条路径定位要锚的 token, 使 sema 期的诊断与旧 codegen 兜底
+// 逐字节一致 (spec #55 工单 #84).
+static LibcpNode* lvalue_leaf(LibcpNode* node) {
+  while (classify_lvalue(node) == LV_NONE) {
+    if (node->kind == ND_COMMA)
+      node = node->rhs;
+    else if (node->kind == ND_GENERIC)
+      node = node->ctrl.generic_sel;
+    else
+      break;
+  }
+  return node;
+}
+
+// 过渡态例外 (spec #55 工单 #84): gen_addr 今天能物化五种非左值形态的
+// struct/union 结果 - 返回 struct/union 的调用, struct/union 赋值的值,
+// struct/union 条件表达式, 同型 struct/union 的显式 cast 与语句表达式.
+// 其中只有前三种是零变化归位的 legacy 例外: 显式 cast 与语句表达式不是
+// C11 左值, `&` 不接受它们. 地址物化与左值保真由 #82 收线, 届时删除本
+// 例外; 期间它只是兼容, 不是语言规则.
+static bool is_legacy_addr_value(LibcpNode* node) {
+  return (node->kind == ND_FUNCALL || node->kind == ND_ASSIGN || node->kind == ND_COND) &&
+         (node->ty->kind == TY_STRUCT || node->ty->kind == TY_UNION);
+}
+
 // 与指针配对的算术操作数必须是整数, 且指针必须指向对象类型 (C11 6.5.6):
 // 函数指针不得参与算术, 函数指示符 (TY_FUNC, 无 base) 落在两侧皆非数值的
 // 组合里一并被拒. void* 与数组按 GNU 习惯照旧接受 (缩放大小 1 / 元素大小).
@@ -328,6 +354,17 @@ bool libcp_sema_arith_operands_accepted(LibcpContext* ctx,
   // `ptr - ptr`: 接受 (函数指针在两侧皆被上一个分支拒绝).
   return kind == ND_SUB && lt->base && rt->base && lt->base->kind != TY_FUNC &&
          rt->base->kind != TY_FUNC;
+}
+
+// `% & | ^ << >>` 的两个操作数都必须通过 libcp_is_integer (C11 6.5.5p2,
+// 6.5.6p2, 6.5.7p3, 6.5.10p2, 6.5.11p3, 6.5.12): bool, char, short, int,
+// long 与 enum 之外的种类 - struct, union, 指针, 数组, 函数指示符, void
+// 与 flonum - 一律拒绝, 移位的右侧同样受约束. 判定在常规算术转换之前,
+// 针对原始操作数类型; 非法时锚运算符 token, 文案与其他接受性检查一致
+// (spec #55 工单 #87).
+static void check_bitwise_operands(LibcpContext* ctx, LibcpNode* node) {
+  if (!libcp_is_integer(node->lhs->ty) || !libcp_is_integer(node->rhs->ty))
+    libcp_error_tok(ctx, node->tok, "invalid operands");
 }
 
 // 标注 pass: 为节点及其拥有的每棵子树定型, 插入标准要求的隐式转换,
@@ -422,10 +459,18 @@ static void annotate_type(LibcpContext* ctx, LibcpNode* node) {
     }
     case ND_MUL:
     case ND_DIV:
+      libcp_usual_arith_conv(ctx, &node->lhs, &node->rhs);
+      node->ty = node->lhs->ty;
+      return;
     case ND_MOD:
     case ND_BITAND:
     case ND_BITOR:
     case ND_BITXOR:
+      // C11 6.5.5p2 / 6.5.6p2 / 6.5.10p2 / 6.5.12: 两侧都必须是整数
+      // 类型. 检查在常规算术转换之前完成, 锚运算符 token (spec #55
+      // 工单 #84 归位, #86 统一切换为 `invalid operands`, #87 补全
+      // struct 等非整数类).
+      check_bitwise_operands(ctx, node);
       libcp_usual_arith_conv(ctx, &node->lhs, &node->rhs);
       node->ty = node->lhs->ty;
       return;
@@ -493,15 +538,21 @@ static void annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_LOGOR:
     case ND_LOGAND: node->ty = libcp_ty_int; return;
     case ND_BITNOT:
+      // 一元 `~` 的操作数约束属于接受性余项 #83; 这里只保留整数提升
+      // 后的结果类型.
+      node->ty = libcp_get_common_type(ctx, libcp_ty_int, node->lhs->ty);
+      return;
     case ND_SHL:
-    case ND_SHR: {
+    case ND_SHR:
+      // C11 6.5.7p3: 两侧都必须是整数类型, 移位的右侧同样受约束
+      // (`1 << 2.0` 不再是静默编译的洞). 与位运算共用判定, 检查在
+      // 常规算术转换之前, 锚运算符 token.
+      check_bitwise_operands(ctx, node);
       // C11 6.5.3.3p3 与 6.5.7p3: 这些操作数适用整数提升, 因此较窄的
       // 左操作数使结果为 `int`. 结果类型是消费者会读取的结论 (`sizeof`,
       // `_Generic`), 而不仅仅是指令选择提示.
-      LibcpType* ty = libcp_get_common_type(ctx, libcp_ty_int, node->lhs->ty);
-      node->ty      = ty;
+      node->ty = libcp_get_common_type(ctx, libcp_ty_int, node->lhs->ty);
       return;
-    }
     case ND_STRING: {
       // 物化字面量的匿名全局对象, 就在字面量定型的这里创建 (PLAN
       // 契约 4). 节点保持自己的 kind 并指向该对象: 消费者 - 求值器与
@@ -600,6 +651,13 @@ static void annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_ADDR: {
       if (node->lhs->kind == ND_MEMBER && node->lhs->access.member->is_bitfield)
         libcp_error_tok(ctx, node->tok, "cannot take address of bitfield");
+
+      // C11 6.5.3.2p1: `&` 的操作数必须是左值 (或函数指示符). 判定归第
+      // 4 层, 沿逗号右式与 _Generic 选择结果找到失败叶子, 锚点是叶子
+      // 自身的 token - 与旧 codegen 的 gen_addr 兜底逐字节一致.
+      LibcpNode* leaf = lvalue_leaf(node->lhs);
+      if (classify_lvalue(leaf) == LV_NONE && !is_legacy_addr_value(leaf))
+        libcp_error_tok(ctx, leaf->tok, "not an lvalue");
 
       LibcpType* ty = node->lhs->ty;
       if (ty->kind == TY_ARRAY)
