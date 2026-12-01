@@ -1422,7 +1422,7 @@ static void gen_expr(LibcpContext* ctx, LibcpNode* node) {
       return;
   }
 
-  driver_error(ctx, node->tok, "invalid expression");
+  driver_unreachable(ctx);
 }
 
 static void gen_stmt(LibcpContext* ctx, LibcpNode* node) {
@@ -1635,7 +1635,7 @@ static void gen_stmt(LibcpContext* ctx, LibcpNode* node) {
     case ND_ASM: println("  %s", node->asm_.asm_str); return;
   }
 
-  driver_error(ctx, node->tok, "invalid statement");
+  driver_unreachable(ctx);
 }
 
 // shaping pass 的最终形态: 它是 sema 在标注后下降中做过的控制流那一半
