@@ -1313,8 +1313,6 @@ static void gen_expr(LibcpContext* ctx, LibcpNode* node) {
           println("  movzb %%al, %%rax");
           return;
       }
-
-      driver_error(ctx, node->tok, "invalid expression");
     }
     case TY_LDOUBLE: {
       gen_expr(ctx, node->lhs);
@@ -1344,8 +1342,6 @@ static void gen_expr(LibcpContext* ctx, LibcpNode* node) {
           println("  movzb %%al, %%rax");
           return;
       }
-
-      driver_error(ctx, node->tok, "invalid expression");
     }
   }
 
