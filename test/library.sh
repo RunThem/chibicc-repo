@@ -1921,8 +1921,9 @@ static int check_sema_operator_operands(LibcpContext *ctx) {
     "void f(void) { 1.0L % 2; }\n",
     "void f(void) { 1.0L << 2; }\n",
     "struct S { int a; }; void f(void) { struct S s; s % 2; }\n",
+    "union U { int a; }; void f(void) { union U u; 1 | u; }\n",
   };
-  static int columns[] = {20, 20, 20, 20, 20, 20, 21, 21, 51};
+  static int columns[] = {20, 20, 20, 20, 20, 20, 21, 21, 51, 49};
 
   for (int i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++) {
     int before = errors;
