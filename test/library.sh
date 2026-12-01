@@ -1903,13 +1903,13 @@ static int check_sema_addr_of(LibcpContext *ctx) {
   return 0;
 }
 
-// libcp_sema alone must reject flonum operands of `% & | ^ << >>` (spec
-// #55, tickets #84 and #86): the operator-token anchor matches the old
+// libcp_sema alone must reject invalid operands of `% & | ^ << >>` (spec
+// #55, tickets #84, #86 and #87): the operator-token anchor matches the old
 // codegen fallthroughs, and the message is the canonical acceptance text
-// `invalid operands` (ticket #86), both for double and long double. Valid
-// integer forms of all six operators and ordinary flonum arithmetic
-// still pass. The flonum right operand of a shift stays accepted until
-// #87 completes the C11 constraints.
+// `invalid operands` (ticket #86). C11 requires both operands to be
+// integers, so flonum, struct, union, pointer and void operands are
+// rejected without a codegen pass. Valid integer forms of all six
+// operators and ordinary flonum arithmetic still pass.
 static int check_sema_operator_operands(LibcpContext *ctx) {
   static char *bad[] = {
     "void f(void) { 1.0 % 2; }\n",
@@ -1920,8 +1920,9 @@ static int check_sema_operator_operands(LibcpContext *ctx) {
     "void f(void) { 1.0 >> 2; }\n",
     "void f(void) { 1.0L % 2; }\n",
     "void f(void) { 1.0L << 2; }\n",
+    "struct S { int a; }; void f(void) { struct S s; s % 2; }\n",
   };
-  static int columns[] = {20, 20, 20, 20, 20, 20, 21, 21};
+  static int columns[] = {20, 20, 20, 20, 20, 20, 21, 21, 51};
 
   for (int i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++) {
     int before = errors;

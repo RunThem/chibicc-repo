@@ -3,7 +3,7 @@
 # (判定表 A-D; 忠实层收尾线后 B/C/D 的 18 处已移入 sema 层, 其中初始化器的 6 处 (c01-c06)
 # 随工单 #72 迁入 sema-init.c, 成员解析与泛型选择的 6 处 (c07-c11, d03) 随工单 #74 迁入
 # sema-annotate.c, 其余 6 处 (b01-b04, d01, d02) 在 sema.c; parse 现仅剩判定表 A 的 15 处),
-# sema 判定表 E 错误路径, 以及夹在降级代码里的 57 处检查的 "stderr 文案 + 插入符位置". 每个用例 = 一个
+# sema 判定表 E 错误路径, 以及夹在降级代码里的 59 处检查的 "stderr 文案 + 插入符位置". 每个用例 = 一个
 # 编译失败的独立源码片段 + 期望的 stderr 原文; 运行时在临时目录里以 <用例名>.c 编译,
 # stderr 与期望逐字节 diff.
 #
@@ -20,7 +20,7 @@
 # error_tok(B/C/D 18 处此后移入 sema 层, 初始化器的 6 处 (c01-c06) 现于 sema-init.c,
 # 成员解析与泛型选择的 6 处 (c07-c11, d03) 现于 sema-annotate.c);
 # 判定表 E 10 处中的 9 处, 另加 e11/e12(C2 审计修复的 enum 常量越界诊断:
-# 显式值与隐式递增各一例) 与 e13(for-init 链的同名重复声明); f 系列 57 处
+# 显式值与隐式递增各一例) 与 e13(for-init 链的同名重复声明); f 系列 59 处
 # (A0.1 的 9 处, 夹在降级里的检查; 2026-09-29 基线缺陷修复随修锁定的 f10/f11;
 # 2026-10-19 审计修复的 f12; 2026-11-25 审计修复的 f13-f16: sema 通用左值检查;
 # f17/f18: TY_VLA 与 TY_FUNC 拒绝路径; 2026-11-28 接受性收紧的 f19-f31: 指针
@@ -28,10 +28,11 @@
 # f32-f34, 工单 #54; 同日 review 补锁的 f35-f39: 判定已同规但未锁例的
 # 复合减 flonum, 函数指针加减与 struct 相加); 2026-12-01 零变化归位的
 # f40-f57: `&` 非左值与六个运算符的 flonum 操作数随 spec #55 工单 #84
-# 移入 sema; 工单 #86 把六个运算符的文案切为 `invalid operands`;
+# 移入 sema; 工单 #86 把六个运算符的文案切为 `invalid operands`; 工单
+# #87 按 C11 补全整数操作数约束, f58-f59 拒 struct 操作数 (两侧同规);
 # g 系列 11 处 (2026-10-19 审计修复: u8 拼接与位域宽度
 # 校验; 2026-10-20 审计修复: struct/union tag 重定义; 2026-10-21 审计修复: 整数常量
-# 溢出诊断). 合计 114 例. 唯一未覆盖: sema.c 的 "redeclared as a different kind of
+# 溢出诊断). 合计 116 例. 唯一未覆盖: sema.c 的 "redeclared as a different kind of
 # symbol" - find_func 只返回 is_function 为真的对象, 该守卫恒假, 当前树中不可达.
 # 另: 文件域 "void x;" 当前被接受(无检查), 亦无用例.
 #
@@ -492,7 +493,7 @@ e13_for_init_redefinition.c:1: int main() { for (int i = 0, i = 1; ; ) ; }
                                                             ^ redefinition of i
 WANT
 
-# ---- f 系列: 夹在降级代码里的检查 (57 处, PLAN A0.1 + 基线缺陷与审计修复 + spec #55 零变化归位) ----
+# ---- f 系列: 夹在降级代码里的检查 (59 处, PLAN A0.1 + 基线缺陷与审计修复 + spec #55 零变化归位) ----
 # 这些诊断的 error_tok 今天位于本线要搬进 codegen 的降级路径上或紧挨着它, 而检查本身
 # 按判据 2 必须留在 sema. 搬运前先把 "文案 + 锚点" 锁住, 否则丢掉或漂移都不会被任何
 # 闸门看见(语料里只有合法 C). 对应关系:
@@ -1075,6 +1076,28 @@ SNIP
 expect f57_shr_ldouble <<'WANT'
 f57_shr_ldouble.c:1: void f(void) { 1.0L >> 2; }
                                          ^ invalid operands
+WANT
+
+# f58 起: 工单 #87 按 C11 6.5.5p2 / 6.5.6p2 / 6.5.7p3 / 6.5.10p2 /
+# 6.5.11p3 / 6.5.12 收紧 `% & | ^ << >>` 的操作数: 两侧都必须是整数
+# 类型. 每个被拒的操作数族一条用例, 锚点仍是运算符 token, 文案沿用
+# `invalid operands`. f58/f59 锁 struct 的左右两侧.
+snippet f58_struct_mod_lhs <<'SNIP'
+struct S { int a; }; void f(void) { struct S s; s % 2; }
+SNIP
+
+expect f58_struct_mod_lhs <<'WANT'
+f58_struct_mod_lhs.c:1: struct S { int a; }; void f(void) { struct S s; s % 2; }
+                                                                          ^ invalid operands
+WANT
+
+snippet f59_struct_bitand_rhs <<'SNIP'
+struct S { int a; }; void f(void) { struct S s; 1 & s; }
+SNIP
+
+expect f59_struct_bitand_rhs <<'WANT'
+f59_struct_bitand_rhs.c:1: struct S { int a; }; void f(void) { struct S s; 1 & s; }
+                                                                             ^ invalid operands
 WANT
 
 # ---- g 系列: 2026-10-19 审计修复的新检查 (11 处) ----

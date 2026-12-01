@@ -354,6 +354,22 @@ bool libcp_sema_arith_operands_accepted(LibcpContext* ctx,
          rt->base->kind != TY_FUNC;
 }
 
+// `% & | ^ << >>` 的操作数被 C11 约束为整数类型 (6.5.5p2, 6.5.6p2,
+// 6.5.7p3, 6.5.10p2, 6.5.11p3, 6.5.12). 判定在常规算术转换之前, 针对
+// 原始操作数类型; 非法时锚运算符 token, 文案与其他接受性检查一致.
+// spec #55 工单 #87 按操作数族逐项收紧: 当前拒绝 flonum 与 struct.
+// 移位右侧的 flonum 洞 (`1 << 2.0` 静默编译) 由本工单的收尾提交关闭,
+// 因此 `check_rhs_flonum` 只在位运算上为真.
+static bool rejected_bitwise_operand(LibcpType* ty) {
+  return ty->kind == TY_STRUCT;
+}
+
+static void check_bitwise_operands(LibcpContext* ctx, LibcpNode* node, bool check_rhs_flonum) {
+  if (rejected_bitwise_operand(node->lhs->ty) || rejected_bitwise_operand(node->rhs->ty) ||
+      libcp_is_flonum(node->lhs->ty) || (check_rhs_flonum && libcp_is_flonum(node->rhs->ty)))
+    libcp_error_tok(ctx, node->tok, "invalid operands");
+}
+
 // 标注 pass: 为节点及其拥有的每棵子树定型, 插入标准要求的隐式转换,
 // 运行需要已定型树的检查, 物化语言规定存在的对象, 并把编译期结论
 // 记录到节点上.
@@ -453,12 +469,11 @@ static void annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_BITAND:
     case ND_BITOR:
     case ND_BITXOR:
-      // 过渡态 (spec #55 工单 #84, #86): 第 4 层先拒 codegen 今天会
-      // 诊断的 flonum 形态, 锚点 (运算符 token) 与旧兜底一致; 文案按
-      // 工单 #86 统一为接受性检查的规范文案 `invalid operands`.
-      // 完整的 C11 整数操作数约束 (struct/union/指针/void) 在 #87 收紧.
-      if (libcp_is_flonum(node->lhs->ty) || libcp_is_flonum(node->rhs->ty))
-        libcp_error_tok(ctx, node->tok, "invalid operands");
+      // C11 6.5.5p2 / 6.5.6p2 / 6.5.10p2 / 6.5.12: 两侧都必须是整数
+      // 类型. 检查在常规算术转换之前完成, 锚运算符 token (spec #55
+      // 工单 #84 归位, #86 统一切换为 `invalid operands`, #87 补全
+      // struct 等非整数类).
+      check_bitwise_operands(ctx, node, true);
       libcp_usual_arith_conv(ctx, &node->lhs, &node->rhs);
       node->ty = node->lhs->ty;
       return;
@@ -526,21 +541,21 @@ static void annotate_type(LibcpContext* ctx, LibcpNode* node) {
     case ND_LOGOR:
     case ND_LOGAND: node->ty = libcp_ty_int; return;
     case ND_BITNOT:
+      // 一元 `~` 的操作数约束属于接受性余项 #83; 这里只保留整数提升
+      // 后的结果类型.
+      node->ty = libcp_get_common_type(ctx, libcp_ty_int, node->lhs->ty);
+      return;
     case ND_SHL:
-    case ND_SHR: {
-      // 过渡态 (spec #55 工单 #84, #86): 移位只拒 flonum 左操作数, 即
-      // 旧 codegen 会诊断的形态; 右侧 flonum 的洞 (`1 << 2.0` 静默编译)
-      // 归 #87. 锚点 (运算符 token) 与旧兜底一致, 文案按工单 #86 统一为
-      // `invalid operands`.
-      if ((node->kind == ND_SHL || node->kind == ND_SHR) && libcp_is_flonum(node->lhs->ty))
-        libcp_error_tok(ctx, node->tok, "invalid operands");
+    case ND_SHR:
+      // C11 6.5.7p3: 两侧都必须是整数类型. 与位运算共用判定, 检查在
+      // 常规算术转换之前, 锚运算符 token. 右侧的 flonum 洞
+      // (`1 << 2.0` 静默编译) 由本工单的收尾提交关闭, 当前只查左侧.
+      check_bitwise_operands(ctx, node, false);
       // C11 6.5.3.3p3 与 6.5.7p3: 这些操作数适用整数提升, 因此较窄的
       // 左操作数使结果为 `int`. 结果类型是消费者会读取的结论 (`sizeof`,
       // `_Generic`), 而不仅仅是指令选择提示.
-      LibcpType* ty = libcp_get_common_type(ctx, libcp_ty_int, node->lhs->ty);
-      node->ty      = ty;
+      node->ty = libcp_get_common_type(ctx, libcp_ty_int, node->lhs->ty);
       return;
-    }
     case ND_STRING: {
       // 物化字面量的匿名全局对象, 就在字面量定型的这里创建 (PLAN
       // 契约 4). 节点保持自己的 kind 并指向该对象: 消费者 - 求值器与
